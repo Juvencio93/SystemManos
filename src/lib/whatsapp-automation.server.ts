@@ -84,36 +84,34 @@ async function hasRecentLog(
   return new Date(latest.created_at).getTime() > cutoff;
 }
 
+export type AutomationVisitor = {
+  id: string;
+  phone_e164: string;
+  whatsapp_opt_in: boolean;
+  marketing_consent: boolean;
+  marketing_opt_out_at: string | null;
+  connections_count: number;
+};
+
+export type ScheduleRulesInput = {
+  companyId: string;
+  branchId: string | null;
+  visitante: AutomationVisitor;
+  /** Referência única do gatilho (grant.id no MikroTik, idempotency.id no UniFi). */
+  triggerRef: string;
+};
+
 /**
- * Agenda as réguas da conexão (grant). Idempotente: o trigger_ref é o id
- * do grant, então retentativas do RADIUS para a mesma conexão não duplicam.
+ * Núcleo do agendamento: para o visitante já carregado e com opt-in
+ * válido, agenda welcome_coupon + post_visit_nps (regras habilitadas,
+ * min_visits e cooldown respeitados). Idempotente pelo trigger_ref.
  */
-export async function scheduleAutomationForConnection(
+async function scheduleRulesForVisitor(
   admin: AdminClient,
-  input: { username: string },
+  input: ScheduleRulesInput,
 ): Promise<{ scheduled: string[] }> {
   const scheduled: string[] = [];
-  const { data: grant } = await admin
-    .from("hotspot_access_grants")
-    .select("id, company_id, portal_target_id, portal_target_kind, visitor_id")
-    .eq("username", input.username)
-    .is("revoked_at", null)
-    .gt("expires_at", new Date().toISOString())
-    .maybeSingle();
-  if (!grant || !grant.visitor_id) return { scheduled };
-
-  const { data: visitante } = await admin
-    .from("visitors")
-    .select(
-      "id, full_name, phone_e164, whatsapp_opt_in, marketing_consent, marketing_opt_out_at, connections_count",
-    )
-    .eq("id", grant.visitor_id)
-    .maybeSingle();
-  if (!visitante || !isOptedIn(visitante)) return { scheduled };
-
-  const companyId = grant.company_id as string;
-  const branchId =
-    grant.portal_target_kind === "branch" ? (grant.portal_target_id as string) : null;
+  const { companyId, branchId, visitante, triggerRef } = input;
   const agora = new Date();
 
   for (const ruleType of RULE_TYPES) {
@@ -132,7 +130,7 @@ export async function scheduleAutomationForConnection(
           visitor_id: visitante.id,
           phone_e164: visitante.phone_e164,
           rule_type: ruleType,
-          trigger_ref: grant.id,
+          trigger_ref: triggerRef,
           status: "scheduled",
           scheduled_for: scheduledFor,
         },
@@ -144,6 +142,68 @@ export async function scheduleAutomationForConnection(
     if (!error) scheduled.push(ruleType);
   }
   return { scheduled };
+}
+
+/**
+ * Agenda as réguas da conexão (grant). Idempotente: o trigger_ref é o id
+ * do grant, então retentativas do RADIUS para a mesma conexão não duplicam.
+ */
+export async function scheduleAutomationForConnection(
+  admin: AdminClient,
+  input: { username: string },
+): Promise<{ scheduled: string[] }> {
+  const { data: grant } = await admin
+    .from("hotspot_access_grants")
+    .select("id, company_id, portal_target_id, portal_target_kind, visitor_id")
+    .eq("username", input.username)
+    .is("revoked_at", null)
+    .gt("expires_at", new Date().toISOString())
+    .maybeSingle();
+  if (!grant || !grant.visitor_id) return { scheduled: [] };
+
+  const { data: visitante } = await admin
+    .from("visitors")
+    .select(
+      "id, full_name, phone_e164, whatsapp_opt_in, marketing_consent, marketing_opt_out_at, connections_count",
+    )
+    .eq("id", grant.visitor_id)
+    .maybeSingle();
+  if (!visitante || !isOptedIn(visitante)) return { scheduled: [] };
+
+  const companyId = grant.company_id as string;
+  const branchId =
+    grant.portal_target_kind === "branch" ? (grant.portal_target_id as string) : null;
+  return scheduleRulesForVisitor(admin, {
+    companyId,
+    branchId,
+    visitante: visitante as AutomationVisitor,
+    triggerRef: grant.id as string,
+  });
+}
+
+/**
+ * Agenda as réguas do check-in UniFi — o mesmo agendamento do MikroTik,
+ * sem grant: o trigger_ref é o id da trava de idempotência do check-in.
+ * Fail-open: quem chama engole qualquer erro desta função.
+ */
+export async function scheduleAutomationForUnifiCheckin(
+  admin: AdminClient,
+  input: { companyId: string; branchId: string | null; visitorId: string; triggerRef: string },
+): Promise<{ scheduled: string[] }> {
+  const { data: visitante } = await admin
+    .from("visitors")
+    .select(
+      "id, full_name, phone_e164, whatsapp_opt_in, marketing_consent, marketing_opt_out_at, connections_count",
+    )
+    .eq("id", input.visitorId)
+    .maybeSingle();
+  if (!visitante || !isOptedIn(visitante)) return { scheduled: [] };
+  return scheduleRulesForVisitor(admin, {
+    companyId: input.companyId,
+    branchId: input.branchId,
+    visitante: visitante as AutomationVisitor,
+    triggerRef: input.triggerRef,
+  });
 }
 
 /** Link do Google Meu Negócio da regra de NPS (para a resposta 4–5). */

@@ -9,15 +9,16 @@
  *
  * O kit tem 4 arquivos: o script .rsc (gerador oficial, URL assinada),
  * login.html v4, alogin.html v4 e o LEIA-ME.txt com o passo a passo.
- * UniFi aparece como "Em breve" e não deixa selecionar: o adapter ainda não
- * existe no backend.
+ * Com UniFi, o passo 3 baixa o guia GUIA-UNIFI em vez do kit MikroTik.
  */
 import { useState, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, Download, FileText, Router } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Copy, Download, FileText, Router, Wifi } from "lucide-react";
 import { toast } from "sonner";
+import { useQuery } from "@tanstack/react-query";
 
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -40,7 +41,11 @@ import { createCompanyWithAccess } from "@/lib/cnpj.functions";
 import {
   checkClientKitMac,
   registerClientKit,
+  registerUnifiSite,
+  type RegisterUnifiSiteResult,
 } from "@/lib/reseller-client-kit.functions";
+import { listUnifiControllers } from "@/lib/unifi-controllers.functions";
+import { buildUnifiGuide } from "@/lib/unifi-guide";
 import { downloadRbSetup } from "@/lib/rb-inventory.functions";
 import {
   CLIENT_KIT_PLANS,
@@ -98,26 +103,46 @@ export function ResellerClientKitDialog({
   const kitOnly = Boolean(kitOnlyCompany);
   const [step, setStep] = useState(1);
   const [client, setClient] = useState(emptyClient);
+  const [vendor, setVendor] = useState<"mikrotik" | "unifi">("mikrotik");
   const [mac, setMac] = useState("");
   const [nickname, setNickname] = useState("");
   const [slug, setSlug] = useState("");
   const [createdCompany, setCreatedCompany] = useState<{ id: string; name: string } | null>(null);
   const [kit, setKit] = useState<ClientKitResult | null>(null);
+  const [unifiSite, setUnifiSite] = useState<RegisterUnifiSiteResult | null>(null);
+  const [controllerId, setControllerId] = useState("");
+  const [provUsername, setProvUsername] = useState("manostech-prov");
+  const [provPassword, setProvPassword] = useState("");
+  const [dontSaveProvPassword, setDontSaveProvPassword] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const createCompany = useServerFn(createCompanyWithAccess);
   const checkMac = useServerFn(checkClientKitMac);
   const registerKit = useServerFn(registerClientKit);
+  const registerUnifi = useServerFn(registerUnifiSite);
+  const listControllers = useServerFn(listUnifiControllers);
+  // Controllers do revendedor (para o passo 2 UniFi). Carrega ao abrir o modal.
+  const controllersQuery = useQuery({
+    queryKey: ["unifi-controllers"],
+    queryFn: () => listControllers(),
+    enabled: open,
+  });
 
   const close = () => {
     setStep(1);
     setClient(emptyClient);
+    setVendor("mikrotik");
     setMac("");
     setNickname("");
     setSlug("");
     setCreatedCompany(null);
     setKit(null);
+    setUnifiSite(null);
+    setControllerId("");
+    setProvUsername("manostech-prov");
+    setProvPassword("");
+    setDontSaveProvPassword(true);
     setError(null);
     setBusy(false);
     onOpenChange(false);
@@ -176,9 +201,33 @@ export function ResellerClientKitDialog({
     return result;
   };
 
+  const submitUnifiSite = async (companyId: string) => {
+    const result = await registerUnifi({
+      data: {
+        companyId,
+        controllerId,
+        mac: mac.trim(),
+        nickname: nickname.trim() || null,
+        provUsername: provUsername.trim() || undefined,
+        provPassword: provPassword || undefined,
+        saveProvPassword: !dontSaveProvPassword,
+      },
+    });
+    setUnifiSite(result);
+    return result;
+  };
+
   const submit = async () => {
     if (!isValidMac(mac)) {
-      setError("MAC inválido. Confira os 12 caracteres da etiqueta da RB (ex.: AA:BB:CC:11:22:33).");
+      setError(
+        vendor === "unifi"
+          ? "MAC inválido. Confira os 12 caracteres da etiqueta do AP (ex.: AA:BB:CC:11:22:33)."
+          : "MAC inválido. Confira os 12 caracteres da etiqueta da RB (ex.: AA:BB:CC:11:22:33).",
+      );
+      return;
+    }
+    if (vendor === "unifi" && !controllerId) {
+      setError("Escolha o controller UniFi deste cliente.");
       return;
     }
     setError(null);
@@ -186,7 +235,11 @@ export function ResellerClientKitDialog({
     try {
       await checkMac({ data: { mac: mac.trim() } });
       if (kitOnly && kitOnlyCompany) {
-        await submitKit(kitOnlyCompany.id);
+        if (vendor === "unifi") {
+          await submitUnifiSite(kitOnlyCompany.id);
+        } else {
+          await submitKit(kitOnlyCompany.id);
+        }
         setCreatedCompany({ id: kitOnlyCompany.id, name: kitOnlyCompany.name });
         setStep(3);
         return;
@@ -211,7 +264,11 @@ export function ResellerClientKitDialog({
       });
       setCreatedCompany({ id: created.companyId, name: client.name.trim() });
       try {
-        await submitKit(created.companyId);
+        if (vendor === "unifi") {
+          await submitUnifiSite(created.companyId);
+        } else {
+          await submitKit(created.companyId);
+        }
       } catch (kitError) {
         // A empresa já foi criada e o crédito usado: fica na tela de conclusão
         // com o erro e o botão de tentar de novo (sem criar outra empresa).
@@ -234,8 +291,13 @@ export function ResellerClientKitDialog({
     setError(null);
     setBusy(true);
     try {
-      await submitKit(createdCompany.id);
-      toast.success("Kit gerado.");
+      if (vendor === "unifi") {
+        await submitUnifiSite(createdCompany.id);
+        toast.success("Site UniFi vinculado.");
+      } else {
+        await submitKit(createdCompany.id);
+        toast.success("Kit gerado.");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Não foi possível gerar o kit. Tente de novo.");
     } finally {
@@ -245,13 +307,17 @@ export function ResellerClientKitDialog({
 
   const stepTitle = kitOnly
     ? step === 3
-      ? "Kit pronto"
+      ? vendor === "unifi"
+        ? "Guia pronto"
+        : "Kit pronto"
       : "Passo 2 de 2 — Equipamento"
     : step === 1
       ? "Passo 1 de 3 — Cliente"
       : step === 2
         ? "Passo 2 de 3 — Equipamento"
-        : "Passo 3 de 3 — Kit pronto";
+        : vendor === "unifi"
+          ? "Passo 3 de 3 — Guia pronto"
+          : "Passo 3 de 3 — Kit pronto";
 
   return (
     <Dialog
@@ -378,41 +444,97 @@ export function ResellerClientKitDialog({
             <div className="grid gap-2">
               <Label>Equipamento *</Label>
               <div className="grid gap-2">
-                {CLIENT_KIT_VENDORS.map((vendor) =>
-                  vendor.id === "mikrotik" ? (
-                    <div
-                      key={vendor.id}
-                      aria-current="true"
-                      className="flex items-center justify-between gap-3 rounded-xl border border-primary/50 bg-primary/10 px-3 py-2.5 text-sm"
-                    >
-                      <span className="flex items-center gap-2 font-semibold">
-                        <Router className="size-4 text-primary" />
-                        {vendor.label}
-                      </span>
-                      <Badge variant="outline">Kit Plug &amp; Play v4</Badge>
-                    </div>
-                  ) : (
+                {CLIENT_KIT_VENDORS.map((vendorOption) => {
+                  const selected = vendor === vendorOption.id;
+                  const Icon = vendorOption.id === "unifi" ? Wifi : Router;
+                  return (
                     <button
-                      key={vendor.id}
+                      key={vendorOption.id}
                       type="button"
-                      disabled
-                      aria-disabled="true"
-                      className="flex cursor-not-allowed items-center justify-between gap-3 rounded-xl border border-white/10 px-3 py-2.5 text-left text-sm opacity-60"
+                      aria-pressed={selected}
+                      onClick={() => setVendor(vendorOption.id)}
+                      className={
+                        selected
+                          ? "flex items-center justify-between gap-3 rounded-xl border border-primary/50 bg-primary/10 px-3 py-2.5 text-left text-sm"
+                          : "flex items-center justify-between gap-3 rounded-xl border border-white/10 px-3 py-2.5 text-left text-sm hover:border-white/25"
+                      }
                     >
                       <span className="flex items-center gap-2 font-semibold">
-                        <Router className="size-4 text-primary" />
-                        {vendor.label}
+                        <Icon className="size-4 text-primary" />
+                        {vendorOption.label}
                       </span>
-                      <Badge variant="outline">Em breve</Badge>
+                      <Badge variant="outline">
+                        {vendorOption.id === "unifi" ? "Guia UniFi" : "Kit Plug & Play v4"}
+                      </Badge>
                     </button>
-                  ),
-                )}
+                  );
+                })}
               </div>
               <p className="text-xs text-muted-foreground">
-                O UniFi ainda não tem kit neste painel. Por enquanto, só MikroTik.
+                {vendor === "unifi"
+                  ? "UniFi: o AP é adotado no controller e o visitante cai no portal da ManosTech. O guia com o set-inform sai no passo 3."
+                  : "MikroTik: kit Plug & Play v4 com script, login.html, alogin.html e LEIA-ME."}
               </p>
             </div>
-            <Field label="MAC da RB *">
+            {vendor === "unifi" ? (
+              <>
+                <Field label="Controller UniFi *">
+                  <Select value={controllerId} onValueChange={setControllerId}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Escolha o controller" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {(controllersQuery.data ?? []).map((controller) => (
+                        <SelectItem key={controller.id} value={controller.id}>
+                          {controller.name} — {controller.baseUrl}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {(controllersQuery.data ?? []).length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      Nenhum controller cadastrado ainda. Cadastre um na seção
+                      &ldquo;Controllers UniFi&rdquo; da página Revendas antes de continuar.
+                    </p>
+                  ) : null}
+                </Field>
+                <Field label="Usuário de provisionamento (manostech-prov, opcional)">
+                  <Input
+                    value={provUsername}
+                    onChange={(event) => setProvUsername(event.target.value)}
+                    placeholder="manostech-prov"
+                    className="font-mono"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Usuário administrador do controller, usado só agora para criar o site.
+                    Sem ele, o site fica pendente e o guia traz os passos manuais.
+                  </p>
+                </Field>
+                <Field label="Senha de provisionamento (opcional)">
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    value={provPassword}
+                    onChange={(event) => setProvPassword(event.target.value)}
+                    placeholder="Senha do manostech-prov"
+                  />
+                </Field>
+                <label className="flex cursor-pointer items-start gap-2 text-sm">
+                  <Checkbox
+                    checked={dontSaveProvPassword}
+                    onCheckedChange={(checked) => setDontSaveProvPassword(checked === true)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    Não salvar senha de administrador (usar apenas agora para criar o site)
+                    <span className="block text-xs text-muted-foreground">
+                      Desmarcando, a senha fica salva no controller para os próximos sites.
+                    </span>
+                  </span>
+                </label>
+              </>
+            ) : null}
+            <Field label={vendor === "unifi" ? "MAC do AP *" : "MAC da RB *"}>
               <Input
                 value={mac}
                 onChange={(event) => setMac(formatMacInput(event.target.value))}
@@ -420,7 +542,9 @@ export function ResellerClientKitDialog({
                 className="font-mono uppercase"
               />
               <p className="text-xs text-muted-foreground">
-                São os 12 caracteres da etiqueta da RB. O kit é gerado para este equipamento.
+                {vendor === "unifi"
+                  ? "São os 12 caracteres da etiqueta do AP UniFi. O site é criado para este AP."
+                  : "São os 12 caracteres da etiqueta da RB. O kit é gerado para este equipamento."}
               </p>
             </Field>
             <Field label="Apelido do equipamento (opcional)">
@@ -435,7 +559,24 @@ export function ResellerClientKitDialog({
 
         {step === 3 ? (
           <div className="grid gap-4 py-2">
-            {kit ? (
+            {vendor === "unifi" ? (
+              unifiSite ? (
+                <UnifiGuideDownload site={unifiSite} kitOnly={kitOnly} />
+              ) : (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+                  <p className="font-semibold">A empresa foi criada, mas o site UniFi não saiu.</p>
+                  <p className="mt-1 text-muted-foreground">
+                    O crédito já foi usado e a empresa está ativa. Confira o MAC do AP e o
+                    controller e tente vincular de novo — não será criado outro cliente.
+                  </p>
+                  {createdCompany ? (
+                    <Button className="mt-3" size="sm" disabled={busy} onClick={retryKit}>
+                      {busy ? "Vinculando..." : "Tentar vincular de novo"}
+                    </Button>
+                  ) : null}
+                </div>
+              )
+            ) : kit ? (
               <>
                 <div className="flex items-start gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3">
                   <Check className="mt-0.5 size-5 shrink-0 text-emerald-400" />
@@ -498,7 +639,15 @@ export function ResellerClientKitDialog({
                 </Button>
               )}
               <Button disabled={busy} onClick={submit}>
-                {busy ? "Gerando..." : kitOnly ? "Gerar kit" : "Cadastrar cliente e gerar kit"}
+                {busy
+                  ? "Gerando..."
+                  : vendor === "unifi"
+                    ? kitOnly
+                      ? "Vincular AP"
+                      : "Cadastrar cliente e vincular AP"
+                    : kitOnly
+                      ? "Gerar kit"
+                      : "Cadastrar cliente e gerar kit"}
               </Button>
             </>
           ) : null}
@@ -523,6 +672,94 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
     <div className="grid gap-2">
       <Label>{label}</Label>
       {children}
+    </div>
+  );
+}
+
+/** Guia UniFi do cliente: portal, site e o set-inform para adotar o AP. */
+export function UnifiGuideDownload({
+  site,
+  kitOnly,
+}: {
+  site: RegisterUnifiSiteResult;
+  kitOnly: boolean;
+}) {
+  const [copied, setCopied] = useState(false);
+
+  const statusText =
+    site.provisioningStatus === "provisioned"
+      ? "Site criado no controller e portal externo apontado. Falta só adotar o AP com o guia abaixo."
+      : site.provisioningStatus === "failed"
+        ? `O provisionamento automático falhou: ${site.provisioningError ?? "erro na API do controller"}. Siga os passos manuais do guia.`
+        : "O site ainda não foi criado no controller. Siga os 3 passos manuais do guia abaixo.";
+
+  const downloadGuide = () => {
+    const text = buildUnifiGuide({
+      companyName: site.companyName,
+      siteName: site.siteName,
+      portalUrl: site.portalUrl,
+      controllerBaseUrl: site.controllerBaseUrl,
+      apMac: site.mac,
+      provisioningStatus: site.provisioningStatus,
+      provisioningError: site.provisioningError,
+      apAlreadyAdopted: site.apReason === "already_adopted",
+    });
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `GUIA-UNIFI-${site.slug}.txt`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const copyPortalUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(site.portalUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Sem acesso à área de transferência: o link está logo acima para copiar.
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-start gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3">
+        <Check className="mt-0.5 size-5 shrink-0 text-emerald-400" />
+        <div className="text-sm">
+          <p className="font-semibold">
+            {kitOnly ? "AP vinculado!" : "Cliente cadastrado e AP vinculado!"}
+          </p>
+          <p className="mt-1 text-muted-foreground">
+            {site.companyName} · Site {site.siteName} · AP MAC {site.mac}
+          </p>
+          <p className="mt-1 text-muted-foreground">{statusText}</p>
+        </div>
+      </div>
+      <div className="rounded-xl border border-white/10 p-3 text-sm">
+        <p className="font-semibold">Portal do visitante</p>
+        <p className="mt-1 break-all font-mono text-xs text-muted-foreground">
+          {site.portalUrl}
+        </p>
+        <Button variant="outline" size="sm" className="mt-2" onClick={copyPortalUrl}>
+          <Copy className="mr-2 size-4" />
+          {copied ? "Copiado!" : "Copiar link do portal"}
+        </Button>
+      </div>
+      <Button variant="outline" className="w-full justify-start" onClick={downloadGuide}>
+        <FileText className="mr-2 size-4" />
+        {`GUIA-UNIFI-${site.slug}.txt`}
+        <span className="ml-auto hidden text-xs text-muted-foreground sm:inline">
+          Pré-condições + set-inform (2x) + passos manuais
+        </span>
+      </Button>
+      <p className="text-xs text-muted-foreground">
+        Controller: {site.controllerName} · AP: {site.nickname ? `${site.nickname} · ` : ""}
+        {site.mac}
+        {site.apAdopted ? " · AP adotado" : site.apReason === "pending" ? " · AP aguardando adoção" : ""}
+        . Você pode baixar o guia de novo quando quiser.
+      </p>
     </div>
   );
 }

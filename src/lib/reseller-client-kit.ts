@@ -12,8 +12,9 @@
  *   o MANOS-HOTSPOT-BASE.rsc universal + ativação RADIUS + heartbeat para a
  *   identidade MT-... da RB. As credenciais RADIUS são globais (env) — não
  *   existe segredo RADIUS por empresa no sistema.
- * - UniFi aparece como "Em breve" e desabilitado: o adapter UniFi ainda não
- *   existe no backend, então não dá para gerar kit dele.
+ * - UniFi (Fase 1 do adapter): o revendedor escolhe o controller, informa
+ *   o MAC do AP e baixa o guia GUIA-UNIFI com o set-inform; com a credencial
+ *   manostech-prov, o site é criado sozinho via API.
  */
 import { normalizeMac } from "./rb-inventory";
 
@@ -37,8 +38,8 @@ export const CLIENT_KIT_VENDORS: {
   {
     id: "unifi",
     label: "Ubiquiti UniFi",
-    note: "Em breve",
-    disabled: true,
+    note: "Guia UniFi disponível",
+    disabled: false,
   },
 ];
 

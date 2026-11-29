@@ -1,8 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { getRequest } from "@tanstack/react-start/server";
 
+import { portalLeadSchema } from "./portal-lead-schema";
 import {
-  portalLeadSchema,
   portalSlugSchema,
   registerLead,
   resolvePortalTarget,

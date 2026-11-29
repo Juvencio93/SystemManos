@@ -11,6 +11,7 @@ import {
   Trash2,
   Users,
   Wallet,
+  Wifi,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
@@ -43,6 +44,13 @@ import { useServerFn } from "@tanstack/react-start";
 import { getOrCreateResellerCreditPix, getResellerCreditPricing } from "@/lib/reseller-credit-pix.functions";
 import { grantResellerCredits } from "@/lib/reseller-credit-manual.functions";
 import { listResellerClientKits } from "@/lib/reseller-client-kit.functions";
+import {
+  listUnifiControllers,
+  testUnifiController,
+  type TestUnifiControllerResult,
+  type UnifiControllerSummary,
+} from "@/lib/unifi-controllers.functions";
+import { UnifiControllerDialog } from "@/components/app/unifi-controller-dialog";
 import {
   ClientKitDownload,
   ResellerClientKitDialog,
@@ -98,6 +106,16 @@ export function ResellersPage() {
   const getPricing = useServerFn(getResellerCreditPricing);
   const grantCreditsFn = useServerFn(grantResellerCredits);
   const listKits = useServerFn(listResellerClientKits);
+  const listControllers = useServerFn(listUnifiControllers);
+  const testControllerFn = useServerFn(testUnifiController);
+  const [controllerDialogReseller, setControllerDialogReseller] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [controllerTestResults, setControllerTestResults] = useState<
+    Record<string, TestUnifiControllerResult>
+  >({});
+  const [testingControllerId, setTestingControllerId] = useState<string | null>(null);
   const [clientKitDialog, setClientKitDialog] = useState<{
     reseller: { id: string; name: string };
     kitOnlyCompany?: { id: string; name: string } | null;
@@ -106,6 +124,12 @@ export function ResellersPage() {
   const removeReseller = useServerFn(deleteReseller);
   const isAdm = access?.role === "adm";
   const isReseller = access?.role === "revenda";
+
+  const controllers = useQuery({
+    queryKey: ["unifi-controllers"],
+    queryFn: () => listControllers(),
+    enabled: isAdm || isReseller,
+  });
 
   const resellers = useQuery({
     queryKey: ["resellers"],
@@ -175,7 +199,29 @@ export function ResellersPage() {
       queryClient.invalidateQueries({ queryKey: ["reseller-credit-lots"] }),
       queryClient.invalidateQueries({ queryKey: ["reseller-credit-allocations"] }),
       queryClient.invalidateQueries({ queryKey: ["reseller-client-kits"] }),
+      queryClient.invalidateQueries({ queryKey: ["unifi-controllers"] }),
     ]);
+
+  /** "Testar Conexão" de um controller já salvo (login + versão). */
+  const testController = async (controllerId: string) => {
+    setTestingControllerId(controllerId);
+    try {
+      const result = await testControllerFn({ data: { controllerId } });
+      setControllerTestResults((current) => ({ ...current, [controllerId]: result }));
+    } catch (err) {
+      setControllerTestResults((current) => ({
+        ...current,
+        [controllerId]: {
+          ok: false,
+          version: null,
+          isUnifiOs: null,
+          error: err instanceof Error ? err.message : "Não foi possível testar.",
+        },
+      }));
+    } finally {
+      setTestingControllerId(null);
+    }
+  };
 
   const saveReseller = useMutation({
     mutationFn: async () => {
@@ -712,6 +758,99 @@ export function ResellersPage() {
                       })}
                     </div>
                   )}
+                  {/* Controllers UniFi da revenda (Fase 1 do adapter). */}
+                  <div className="rounded-lg border border-white/10 px-3 py-2.5 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="flex items-center gap-2 font-semibold">
+                        <Wifi className="size-4 text-primary" />
+                        Controllers UniFi
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-7 px-2 text-xs"
+                        onClick={() =>
+                          setControllerDialogReseller({ id: reseller.id, name: reseller.name })
+                        }
+                      >
+                        <Plus className="mr-1 size-3" />
+                        Novo Controller
+                      </Button>
+                    </div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      O controller na nuvem do provedor — cada empresa cliente vira um site
+                      dentro dele.
+                    </p>
+                    {(controllers.data ?? []).filter((c) => c.resellerId === reseller.id)
+                      .length === 0 ? (
+                      <p className="mt-2 text-xs text-muted-foreground">
+                        Nenhum controller cadastrado ainda.
+                      </p>
+                    ) : (
+                      <div className="mt-2 space-y-2">
+                        {(controllers.data ?? [])
+                          .filter((c) => c.resellerId === reseller.id)
+                          .map((controller) => {
+                            const testResult = controllerTestResults[controller.id];
+                            return (
+                              <div
+                                key={controller.id}
+                                className="rounded-lg border border-white/10 px-3 py-2"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <p className="font-medium">{controller.name}</p>
+                                  <Badge variant="secondary">
+                                    {controllerHealthLabel(controller.lastHealthStatus)}
+                                  </Badge>
+                                </div>
+                                <p className="mt-1 break-all font-mono text-xs text-muted-foreground">
+                                  {controller.baseUrl}
+                                </p>
+                                <p className="text-xs text-muted-foreground">
+                                  {controller.isUnifiOs ? "UniFi OS (UDM)" : "Controller instalado"} ·{" "}
+                                  {controller.opUsernameMasked}
+                                  {controller.hasProvCredentials
+                                    ? " · credencial de provisionamento salva"
+                                    : ""}
+                                </p>
+                                {controller.lastHealthError ? (
+                                  <p className="mt-1 text-xs text-destructive">
+                                    Último erro: {controller.lastHealthError}
+                                  </p>
+                                ) : null}
+                                <div className="mt-2 flex items-center gap-2">
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-7 px-2 text-xs"
+                                    disabled={testingControllerId === controller.id}
+                                    onClick={() => testController(controller.id)}
+                                  >
+                                    {testingControllerId === controller.id
+                                      ? "Testando..."
+                                      : "Testar Conexão"}
+                                  </Button>
+                                  {testResult ? (
+                                    testResult.ok ? (
+                                      <span className="text-xs text-emerald-300">
+                                        OK
+                                        {testResult.version
+                                          ? ` — versão ${testResult.version}`
+                                          : ""}
+                                      </span>
+                                    ) : (
+                                      <span className="text-xs text-destructive">
+                                        Não conectou: {testResult.error}
+                                      </span>
+                                    )
+                                  ) : null}
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    )}
+                  </div>
                   <div className="flex flex-wrap gap-2 border-t border-white/10 pt-4">
                     {isAdm && (
                       <>
@@ -1039,8 +1178,37 @@ export function ResellersPage() {
           setCreditQuantity("1");
         }}
       />
+
+      <UnifiControllerDialog
+        open={Boolean(controllerDialogReseller)}
+        onOpenChange={(next) => {
+          if (!next) setControllerDialogReseller(null);
+        }}
+        resellers={
+          isAdm
+            ? (resellers.data ?? []).map((reseller: any) => ({
+                id: reseller.id as string,
+                name: reseller.name as string,
+              }))
+            : []
+        }
+        defaultResellerId={
+          controllerDialogReseller?.id ?? access?.resellerId ?? null
+        }
+        onDone={() =>
+          queryClient.invalidateQueries({ queryKey: ["unifi-controllers"] })
+        }
+      />
     </div>
   );
+}
+
+/** Rótulo da saúde do controller (registrada no último check-in). */
+function controllerHealthLabel(status: UnifiControllerSummary["lastHealthStatus"]) {
+  if (status === "ok") return "Online";
+  if (status === "unreachable") return "Sem resposta";
+  if (status === "auth_error") return "Falha de login";
+  return "Nunca testado";
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {

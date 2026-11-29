@@ -11,6 +11,7 @@ import {
 import {
   validateCheckClientKitMacInput,
   validateRegisterClientKitInput,
+  validateRegisterUnifiSiteInput,
 } from "./reseller-client-kit.functions";
 
 describe("formatMacInput", () => {
@@ -46,12 +47,12 @@ describe("isValidMac", () => {
 });
 
 describe("CLIENT_KIT_VENDORS", () => {
-  it("MikroTik ativo e UniFi desabilitado com selo de em breve", () => {
+  it("MikroTik e UniFi ativos (UniFi com guia)", () => {
     const mikrotik = CLIENT_KIT_VENDORS.find((vendor) => vendor.id === "mikrotik");
     const unifi = CLIENT_KIT_VENDORS.find((vendor) => vendor.id === "unifi");
     expect(mikrotik?.disabled).toBe(false);
-    expect(unifi?.disabled).toBe(true);
-    expect(unifi?.note).toBe("Em breve");
+    expect(unifi?.disabled).toBe(false);
+    expect(unifi?.note).toBe("Guia UniFi disponível");
   });
 });
 
@@ -143,5 +144,38 @@ describe("validateRegisterClientKitInput", () => {
     expect(() =>
       validateRegisterClientKitInput({ ...base, nickname: "x".repeat(81) }),
     ).toThrow();
+  });
+});
+
+describe("validateRegisterUnifiSiteInput", () => {
+  const base = {
+    companyId: "11111111-1111-4111-8111-111111111111",
+    controllerId: "22222222-2222-4222-8222-222222222222",
+    mac: "AA:BB:CC:11:22:33",
+    nickname: "AP Salão",
+  };
+
+  it("aceita vínculo válido e não salva a senha de provisionamento por padrão", () => {
+    const parsed = validateRegisterUnifiSiteInput(base);
+    expect(parsed.companyId).toBe(base.companyId);
+    expect(parsed.controllerId).toBe(base.controllerId);
+    expect(parsed.saveProvPassword).toBe(false);
+  });
+
+  it("aceita credencial de provisionamento com salvamento explícito", () => {
+    const parsed = validateRegisterUnifiSiteInput({
+      ...base,
+      provUsername: "manostech-prov",
+      provPassword: "senha-segura",
+      saveProvPassword: true,
+    });
+    expect(parsed.provUsername).toBe("manostech-prov");
+    expect(parsed.saveProvPassword).toBe(true);
+  });
+
+  it("rejeita ids inválidos e MAC vazio", () => {
+    expect(() => validateRegisterUnifiSiteInput({ ...base, companyId: "x" })).toThrow();
+    expect(() => validateRegisterUnifiSiteInput({ ...base, controllerId: "x" })).toThrow();
+    expect(() => validateRegisterUnifiSiteInput({ ...base, mac: "" })).toThrow();
   });
 });
