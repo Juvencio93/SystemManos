@@ -23,6 +23,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { normalizeMac } from "./rb-inventory";
 import { isValidMac } from "./reseller-client-kit";
+import { UNIFI_PORTAL_BASE_URL } from "./unifi-guide";
 import { encryptConfigSecrets } from "@/lib/crypto.server";
 import type { Json } from "@/integrations/supabase/types";
 import type { supabaseAdmin } from "@/integrations/supabase/client.server";
@@ -76,10 +77,19 @@ async function macAlreadyInUse(
     .select("ap_mac")
     .neq("status", "suspended");
   if (error) throw new Error("Não foi possível verificar o MAC informado.");
-  return (data ?? []).some(
+  const inHotspot = (data ?? []).some(
     (row: { ap_mac: string | null }) =>
       (row.ap_mac ?? "").replace(/[^0-9A-Fa-f]/g, "").toUpperCase() === hex,
   );
+  if (inHotspot) return true;
+  // O MAC também não pode estar em outro site UniFi (um AP é um só).
+  const { data: unifiSites, error: unifiError } = await (supabaseAdmin as any)
+    .from("unifi_sites")
+    .select("id")
+    .contains("ap_macs", [normalizedMac])
+    .limit(1);
+  if (unifiError) throw new Error("Não foi possível verificar o MAC informado.");
+  return (unifiSites ?? []).length > 0;
 }
 
 /**
@@ -285,6 +295,279 @@ export const registerClientKit = createServerFn({ method: "POST" })
       nickname,
       companyName: (company.trade_name || company.name) as string,
       slug: company.slug as string,
+    };
+  });
+
+const registerUnifiSiteInput = z.object({
+  companyId: z.string().uuid(),
+  controllerId: z.string().uuid(),
+  mac: z.string().trim().min(1).max(20),
+  nickname: z.string().trim().max(80).optional().nullable(),
+  provUsername: z.string().trim().max(120).optional(),
+  provPassword: z.string().max(500).optional(),
+  /** Guardar a credencial de provisionamento no controller (padrão: não). */
+  saveProvPassword: z.boolean().default(false),
+});
+
+/** Validador puro (testável) do vínculo do site UniFi. */
+export function validateRegisterUnifiSiteInput(data: unknown) {
+  return registerUnifiSiteInput.parse(data);
+}
+
+export type RegisterUnifiSiteResult = {
+  siteId: string;
+  siteName: string;
+  siteDesc: string;
+  portalUrl: string;
+  provisioningStatus: "pending" | "provisioned" | "manual_pending" | "failed";
+  provisioningError: string | null;
+  apAdopted: boolean;
+  apReason: string;
+  companyName: string;
+  slug: string;
+  mac: string;
+  nickname: string | null;
+  controllerName: string;
+  controllerBaseUrl: string;
+};
+
+/**
+ * Vincula o AP UniFi à empresa do cliente: cria o site no controller do
+ * revendedor e, com a credencial manostech-prov, provisiona sozinho via
+ * API (add-site + guest_access + adopt). Sem ela, o site fica
+ * `manual_pending` e o guia traz os 3 passos manuais. A empresa já deve
+ * existir (criada pelo modal, com 1 crédito debitado).
+ */
+export const registerUnifiSite = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => validateRegisterUnifiSiteInput(data))
+  .handler(async ({ data, context }): Promise<RegisterUnifiSiteResult> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const scope = await resolveCallerScope(supabaseAdmin, context.userId);
+    if (scope.kind !== "revenda") {
+      throw new Error("O kit do cliente é gerado no painel da própria revenda.");
+    }
+    if (!isValidMac(data.mac)) {
+      throw new Error(
+        "MAC inválido. Confira os 12 caracteres da etiqueta do AP (ex.: AA:BB:CC:11:22:33).",
+      );
+    }
+    const normalizedMac = normalizeMac(data.mac)!;
+    const nickname = data.nickname?.trim() || null;
+
+    const { data: company, error: companyError } = await supabaseAdmin
+      .from("companies")
+      .select("id, name, trade_name, slug, reseller_id")
+      .eq("id", data.companyId)
+      .maybeSingle();
+    if (companyError) throw new Error("Não foi possível localizar a empresa.");
+    if (!company || company.reseller_id !== scope.resellerId) {
+      throw new Error("Esta empresa não pertence à sua revenda.");
+    }
+    const { data: headquarters, error: branchError } = await supabaseAdmin
+      .from("branches")
+      .select("id")
+      .eq("company_id", company.id)
+      .eq("is_headquarters", true)
+      .maybeSingle();
+    if (branchError || !headquarters) {
+      throw new Error("A matriz ainda não foi criada. Tente de novo em instantes.");
+    }
+    const { data: controller } = await (supabaseAdmin as any)
+      .from("unifi_controllers")
+      .select("id, reseller_id, name, base_url, is_unifi_os, allow_self_signed, prov_username_enc, prov_password_enc")
+      .eq("id", data.controllerId)
+      .maybeSingle();
+    if (!controller || controller.reseller_id !== scope.resellerId) {
+      throw new Error("Controller UniFi não encontrado na sua revenda.");
+    }
+
+    const siteDesc = (company.trade_name || company.name) as string;
+    let siteId: string;
+    let siteName: string;
+    let provisioningStatus: RegisterUnifiSiteResult["provisioningStatus"] = "pending";
+    let createdNow = false;
+
+    const { data: existingSite } = await (supabaseAdmin as any)
+      .from("unifi_sites")
+      .select("id, site_name, site_desc, ap_macs, provisioning_status")
+      .eq("controller_id", controller.id)
+      .eq("company_id", company.id)
+      .maybeSingle();
+
+    if (existingSite) {
+      siteId = existingSite.id as string;
+      siteName = existingSite.site_name as string;
+      provisioningStatus = existingSite.provisioning_status as RegisterUnifiSiteResult["provisioningStatus"];
+      const apMacs = (existingSite.ap_macs as string[] | null) ?? [];
+      if (apMacs.includes(normalizedMac)) {
+        // Kit gerado de novo para o mesmo AP: nada a vincular.
+        return {
+          siteId,
+          siteName,
+          siteDesc: (existingSite.site_desc as string | null) ?? siteDesc,
+          portalUrl: `${UNIFI_PORTAL_BASE_URL}/guest/s/${siteName}`,
+          provisioningStatus,
+          provisioningError: null,
+          apAdopted: false,
+          apReason: "already_linked",
+          companyName: siteDesc,
+          slug: company.slug as string,
+          mac: normalizedMac,
+          nickname,
+          controllerName: controller.name as string,
+          controllerBaseUrl: controller.base_url as string,
+        };
+      }
+      if (await macAlreadyInUse(supabaseAdmin, normalizedMac)) {
+        throw new Error(
+          "Já existe um equipamento com este MAC. Confira a etiqueta do AP ou use outro equipamento.",
+        );
+      }
+      const { error: updateError } = await (supabaseAdmin as any)
+        .from("unifi_sites")
+        .update({ ap_macs: [...apMacs, normalizedMac], updated_at: new Date().toISOString() })
+        .eq("id", siteId);
+      if (updateError) throw new Error("Não foi possível vincular o AP ao site.");
+    } else {
+      if (await macAlreadyInUse(supabaseAdmin, normalizedMac)) {
+        throw new Error(
+          "Já existe um equipamento com este MAC. Confira a etiqueta do AP ou use outro equipamento.",
+        );
+      }
+      const { buildUnifiSiteName } = await import("./unifi-guide");
+      const baseName = buildUnifiSiteName(company.slug as string);
+      const { data: taken } = await (supabaseAdmin as any)
+        .from("unifi_sites")
+        .select("site_name")
+        .eq("controller_id", controller.id);
+      const takenNames = new Set((taken ?? []).map((row: any) => row.site_name as string));
+      siteName = baseName;
+      for (let attempt = 2; takenNames.has(siteName) && attempt <= 10; attempt += 1) {
+        siteName = `${baseName}-${attempt}`;
+      }
+      if (takenNames.has(siteName)) {
+        throw new Error("Não foi possível gerar um nome de site livre neste controller.");
+      }
+      const { data: created, error: createError } = await (supabaseAdmin as any)
+        .from("unifi_sites")
+        .insert({
+          controller_id: controller.id,
+          company_id: company.id,
+          branch_id: headquarters.id,
+          site_name: siteName,
+          site_desc: siteDesc,
+          ap_macs: [normalizedMac],
+          provisioning_status: "pending",
+        })
+        .select("id")
+        .single();
+      if (createError || !created) {
+        throw new Error("Não foi possível criar o site UniFi. Tente de novo.");
+      }
+      siteId = created.id as string;
+      createdNow = true;
+    }
+
+    // Credencial de provisionamento: a informada agora tem prioridade; sem
+    // ela, usa a salva no controller (se o revendedor optou por guardar).
+    const { decryptSecret, encryptSecret } = await import("./crypto.server");
+    let provCreds: { username: string; password: string } | null = null;
+    if (data.provUsername && data.provPassword) {
+      provCreds = { username: data.provUsername, password: data.provPassword };
+      if (data.saveProvPassword) {
+        await (supabaseAdmin as any)
+          .from("unifi_controllers")
+          .update({
+            prov_username_enc: encryptSecret(data.provUsername),
+            prov_password_enc: encryptSecret(data.provPassword),
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", controller.id);
+      }
+    } else if (controller.prov_username_enc && controller.prov_password_enc) {
+      provCreds = {
+        username: decryptSecret(controller.prov_username_enc as string) as string,
+        password: decryptSecret(controller.prov_password_enc as string) as string,
+      };
+    }
+
+    let provisioningError: string | null = null;
+    let apAdopted = false;
+    let apReason = "no_ap";
+    if (provCreds) {
+      const { provisionUnifiSite } = await import("./unifi-provisioning.server");
+      const { createUnifiClient } = await import("./unifi-controller.server");
+      try {
+        const result = await provisionUnifiSite({
+          client: createUnifiClient(),
+          target: {
+            id: controller.id as string,
+            baseUrl: controller.base_url as string,
+            isUnifiOs: controller.is_unifi_os as boolean,
+            allowSelfSigned: controller.allow_self_signed as boolean,
+          },
+          provCreds,
+          siteDesc,
+          apMac: normalizedMac,
+        });
+        if (result.siteName !== siteName) {
+          siteName = result.siteName;
+        }
+        provisioningStatus = "provisioned";
+        apAdopted = result.apAdopted;
+        apReason = result.apReason;
+      } catch (error) {
+        provisioningStatus = "failed";
+        provisioningError = error instanceof Error ? error.message : String(error);
+      }
+      await (supabaseAdmin as any)
+        .from("unifi_sites")
+        .update({
+          site_name: siteName,
+          provisioning_status: provisioningStatus,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", siteId);
+    } else {
+      provisioningStatus = "manual_pending";
+      await (supabaseAdmin as any)
+        .from("unifi_sites")
+        .update({ provisioning_status: "manual_pending", updated_at: new Date().toISOString() })
+        .eq("id", siteId);
+    }
+
+    if (createdNow || provCreds) {
+      const { logAdminAction } = await import("./admin-audit-log.server");
+      await logAdminAction(supabaseAdmin, {
+        userId: context.userId,
+        action: "unifi.site_provisioned",
+        companyId: company.id,
+        details: {
+          site_id: siteId,
+          site_name: siteName,
+          controller_id: controller.id,
+          status: provisioningStatus,
+          ap_mac: normalizedMac,
+        },
+      });
+    }
+
+    return {
+      siteId,
+      siteName,
+      siteDesc,
+      portalUrl: `${UNIFI_PORTAL_BASE_URL}/guest/s/${siteName}`,
+      provisioningStatus,
+      provisioningError,
+      apAdopted,
+      apReason,
+      companyName: siteDesc,
+      slug: company.slug as string,
+      mac: normalizedMac,
+      nickname,
+      controllerName: controller.name as string,
+      controllerBaseUrl: controller.base_url as string,
     };
   });
 

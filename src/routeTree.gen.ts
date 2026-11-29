@@ -71,6 +71,7 @@ import { Route as ApiPublicPagbankWebhookV1RouteImport } from './routes/api/publ
 import { Route as ApiPublicStorageOrphanSweepRouteImport } from './routes/api/public/storage-orphan-sweep'
 import { Route as ApiPublicTelegramOperationalWebhookRouteImport } from './routes/api/public/telegram-operational-webhook'
 import { Route as ApiPublicWhatsappWebhookRouteImport } from './routes/api/public/whatsapp-webhook'
+import { Route as GuestSSiteRouteImport } from './routes/guest/s/$site'
 import { Route as AuthenticatedFinanceiroReciboChargeIdRouteImport } from './routes/_authenticated/financeiro/recibo.$chargeId'
 
 const IndexRoute = IndexRouteImport.update({
@@ -412,6 +413,11 @@ const ApiPublicWhatsappWebhookRoute =
     path: '/api/public/whatsapp-webhook',
     getParentRoute: () => rootRouteImport,
   } as any)
+const GuestSSiteRoute = GuestSSiteRouteImport.update({
+  id: '/guest/s/$site',
+  path: '/guest/s/$site',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedFinanceiroReciboChargeIdRoute =
   AuthenticatedFinanceiroReciboChargeIdRouteImport.update({
     id: '/recibo/$chargeId',
@@ -479,6 +485,7 @@ export interface FileRoutesByFullPath {
   '/api/public/storage-orphan-sweep': typeof ApiPublicStorageOrphanSweepRoute
   '/api/public/telegram-operational-webhook': typeof ApiPublicTelegramOperationalWebhookRoute
   '/api/public/whatsapp-webhook': typeof ApiPublicWhatsappWebhookRoute
+  '/guest/s/$site': typeof GuestSSiteRoute
   '/empresas/': typeof AuthenticatedEmpresasIndexRoute
   '/financeiro/': typeof AuthenticatedFinanceiroIndexRoute
   '/financeiro/recibo/$chargeId': typeof AuthenticatedFinanceiroReciboChargeIdRoute
@@ -542,6 +549,7 @@ export interface FileRoutesByTo {
   '/api/public/storage-orphan-sweep': typeof ApiPublicStorageOrphanSweepRoute
   '/api/public/telegram-operational-webhook': typeof ApiPublicTelegramOperationalWebhookRoute
   '/api/public/whatsapp-webhook': typeof ApiPublicWhatsappWebhookRoute
+  '/guest/s/$site': typeof GuestSSiteRoute
   '/empresas': typeof AuthenticatedEmpresasIndexRoute
   '/financeiro': typeof AuthenticatedFinanceiroIndexRoute
   '/financeiro/recibo/$chargeId': typeof AuthenticatedFinanceiroReciboChargeIdRoute
@@ -608,6 +616,7 @@ export interface FileRoutesById {
   '/api/public/storage-orphan-sweep': typeof ApiPublicStorageOrphanSweepRoute
   '/api/public/telegram-operational-webhook': typeof ApiPublicTelegramOperationalWebhookRoute
   '/api/public/whatsapp-webhook': typeof ApiPublicWhatsappWebhookRoute
+  '/guest/s/$site': typeof GuestSSiteRoute
   '/_authenticated/empresas/': typeof AuthenticatedEmpresasIndexRoute
   '/_authenticated/financeiro/': typeof AuthenticatedFinanceiroIndexRoute
   '/_authenticated/financeiro/recibo/$chargeId': typeof AuthenticatedFinanceiroReciboChargeIdRoute
@@ -674,6 +683,7 @@ export interface FileRouteTypes {
     | '/api/public/storage-orphan-sweep'
     | '/api/public/telegram-operational-webhook'
     | '/api/public/whatsapp-webhook'
+    | '/guest/s/$site'
     | '/empresas/'
     | '/financeiro/'
     | '/financeiro/recibo/$chargeId'
@@ -737,6 +747,7 @@ export interface FileRouteTypes {
     | '/api/public/storage-orphan-sweep'
     | '/api/public/telegram-operational-webhook'
     | '/api/public/whatsapp-webhook'
+    | '/guest/s/$site'
     | '/empresas'
     | '/financeiro'
     | '/financeiro/recibo/$chargeId'
@@ -802,6 +813,7 @@ export interface FileRouteTypes {
     | '/api/public/storage-orphan-sweep'
     | '/api/public/telegram-operational-webhook'
     | '/api/public/whatsapp-webhook'
+    | '/guest/s/$site'
     | '/_authenticated/empresas/'
     | '/_authenticated/financeiro/'
     | '/_authenticated/financeiro/recibo/$chargeId'
@@ -841,6 +853,7 @@ export interface RootRouteChildren {
   ApiPublicStorageOrphanSweepRoute: typeof ApiPublicStorageOrphanSweepRoute
   ApiPublicTelegramOperationalWebhookRoute: typeof ApiPublicTelegramOperationalWebhookRoute
   ApiPublicWhatsappWebhookRoute: typeof ApiPublicWhatsappWebhookRoute
+  GuestSSiteRoute: typeof GuestSSiteRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -1279,6 +1292,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicWhatsappWebhookRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/guest/s/$site': {
+      id: '/guest/s/$site'
+      path: '/guest/s/$site'
+      fullPath: '/guest/s/$site'
+      preLoaderRoute: typeof GuestSSiteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_authenticated/financeiro/recibo/$chargeId': {
       id: '/_authenticated/financeiro/recibo/$chargeId'
       path: '/recibo/$chargeId'
@@ -1409,6 +1429,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPublicTelegramOperationalWebhookRoute:
     ApiPublicTelegramOperationalWebhookRoute,
   ApiPublicWhatsappWebhookRoute: ApiPublicWhatsappWebhookRoute,
+  GuestSSiteRoute: GuestSSiteRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

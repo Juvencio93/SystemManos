@@ -35,6 +35,8 @@ export const ADMIN_AUDIT_ACTIONS = [
   "reseller.delete",
   "reseller.credit_grant",
   "reseller.kit_generated",
+  "unifi.controller_create",
+  "unifi.site_provisioned",
 ] as const;
 
 export type AdminAuditAction = (typeof ADMIN_AUDIT_ACTIONS)[number];

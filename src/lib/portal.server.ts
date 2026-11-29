@@ -9,63 +9,7 @@ export const portalSlugSchema = z.object({ slug: z.string().trim().min(1).max(12
 
 export const WIFI_CONSENT_VERSION = "wifi-privacy-v2-2026-10-07";
 
-export const portalLeadSchema = z.object({
-  slug: z.string().trim().min(1).max(120),
-  fullName: z.string().trim().min(3, "Informe seu nome completo").max(120),
-  // E-mail removido do check-in (fricção sem uso no marketing, que é via
-  // WhatsApp). Mantido opcional no schema para compatibilidade.
-  email: z.string().trim().max(180).optional().default(""),
-  countryCode: z
-    .string()
-    .trim()
-    .regex(/^\+\d{1,4}$/, "Código do país inválido")
-    .default("+55"),
-  phone: z
-    .string()
-    .trim()
-    .min(8, "Informe um WhatsApp válido")
-    .max(20)
-    .refine((val) => /^\d+$/.test(val), "Informe apenas números no WhatsApp")
-    .refine((val) => !/^0+$/.test(val), "WhatsApp inválido"),
-  // Cidade é obrigatória: dado útil pro lojista (de onde vem o movimento),
-  // atrito baixo para o visitante.
-  city: z.string().trim().min(2, "Informe sua cidade").max(120),
-  consent: z.boolean().refine((val) => val === true, "E necessário aceitar a política LGPD"),
-  marketingConsent: z.boolean().default(false),
-  // Verificação de idade (ECA Digital, Lei 15.211/2025): o portal pergunta
-  // se o visitante tem 18 anos ou mais. Menor de 18 anos só conecta com o
-  // nome do responsável e o aceite dele — o responsável autoriza o
-  // tratamento, não o menor.
-  ageGroup: z.enum(["adult", "minor"]),
-  guardianName: z.string().trim().max(120).optional().default(""),
-  guardianConsent: z.boolean().default(false),
-  deviceType: z.string().trim().max(40).optional(),
-  userAgent: z.string().trim().max(400).optional(),
-  mac: z.string().trim().max(100).optional(),
-  ip: z.string().trim().max(100).optional(),
-  apMac: z.string().trim().max(100).optional(),
-  hotspotLogin: z.string().url().max(2000).optional(),
-  hotspotLoginOnly: z.string().url().max(2000).optional(),
-  hotspotOrig: z.string().url().max(2000).optional(),
-  hotspotLinkOrig: z.string().url().max(2000).optional(),
-  hotspotHandoff: z.string().uuid().optional(),
-}).superRefine((data, ctx) => {
-  if (data.ageGroup !== "minor") return;
-  if (data.guardianName.trim().length < 3) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["guardianName"],
-      message: "Informe o nome do responsável",
-    });
-  }
-  if (data.guardianConsent !== true) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["guardianConsent"],
-      message: "O responsável precisa autorizar",
-    });
-  }
-});
+export { portalLeadBaseSchema, portalLeadSchema } from "./portal-lead-schema";
 
 export type PortalTarget = {
   kind: "branch" | "event" | "company";
