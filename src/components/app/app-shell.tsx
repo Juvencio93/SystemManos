@@ -70,7 +70,7 @@ const NAV: NavItem[] = [
     group: "Operação",
   },
   { to: "/empresas", label: "Empresas", icon: Building2, roles: ["adm", "revenda"], group: "Comercial" },
-  { to: "/financeiro", label: "Financeiro", icon: Wallet, roles: ["adm"], group: "Comercial" },
+  { to: "/financeiro", label: "Financeiro", icon: Wallet, roles: ["adm", "revenda"], group: "Comercial" },
   { to: "/hotspot", label: "Hotspot", icon: Router, roles: ["adm"], group: "Operação" },
   { to: "/monitoramento", label: "Monitoramento", icon: Activity, roles: ["adm"], group: "Operação" },
   { to: "/estoque-rbs", label: "Estoque RBs", icon: Package, roles: ["adm"], group: "Operação" },

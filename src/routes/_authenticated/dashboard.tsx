@@ -63,6 +63,7 @@ import { hotspotActionError, postHotspotAction } from "@/lib/hotspot-client";
 
 import { getInsights } from "@/lib/insights.functions";
 import { getFinanceiroStats } from "@/lib/financeiro.functions";
+import type { FinanceiroStats } from "@/lib/financeiro.types";
 import { getLatestOperationalAnalysis } from "@/lib/operational.functions";
 import {
   getHermesResumo,
@@ -256,21 +257,37 @@ function ResellerDashboard({ access }: { access: AccessInfo | null }) {
     },
   });
   const credits = creditsQuery.data ?? 0;
-  // Só o que é da operação da revenda: empresas vinculadas e créditos.
-  // Os módulos de lojista (Portais & QR, CRM, Relatórios, Financeiro)
-  // mostravam 0 fixo e faziam a conta parecer vazia ou quebrada.
+  // Financeiro do revendedor: a receber + em atraso das empresas da rede
+  // dele, direto do getFinanceiroStats (escopo por reseller_id no servidor).
+  // É valor REAL — nunca 0 fixo: sem cobrança em aberto, o total é R$ 0,00
+  // porque não há nada a receber, não porque o número é inventado.
+  const getFinanceiroStatsFn = useServerFn(getFinanceiroStats);
+  const financeiroQuery = useQuery({
+    queryKey: ["reseller-dashboard-financeiro", access?.resellerId],
+    enabled: Boolean(access?.resellerId),
+    queryFn: () =>
+      getFinanceiroStatsFn({ data: { period: "todas-em-aberto" } }),
+  });
+  const financeiroStats = financeiroQuery.data as FinanceiroStats | undefined;
+  const aReceberTotal =
+    Number(financeiroStats?.aReceber ?? 0) + Number(financeiroStats?.emAtraso ?? 0);
+  // Só o que é da operação da revenda: empresas vinculadas, créditos e o
+  // Financeiro das mensalidades. Portais & QR, CRM e Relatórios continuam
+  // fora — eram módulos de lojista com 0 fixo e faziam a conta parecer
+  // vazia ou quebrada.
   const modules: DashboardModule[] = [
     { to: "/empresas", label: "Empresas", icon: Building2, count: matrices, countLabel: "Matrizes vinculadas" },
     { to: "/creditos", label: "Créditos", icon: HandCoins, count: credits, countLabel: "disponíveis para ativação" },
+    { to: "/financeiro", label: "Financeiro", icon: Wallet, countDisplay: brl(aReceberTotal), countLabel: "a receber das suas empresas" },
   ];
   return (
     <DashboardLayout
       access={access}
       title={`Olá, ${getUserGreetingName(access, "Revenda")}`}
-      subtitle="Gerencie sua rede de clientes, unidades e créditos de ativação."
+      subtitle="Gerencie sua rede de clientes, unidades, créditos de ativação e as mensalidades."
     >
       <div className="mb-10 cards-hero">
-        {modules.map((module) => <ModuleCard key={module.label} module={module} isLoading={companiesQuery.isLoading} />)}
+        {modules.map((module) => <ModuleCard key={module.label} module={module} isLoading={companiesQuery.isLoading || financeiroQuery.isLoading} />)}
       </div>
 
       <div className="mb-10">
@@ -1452,6 +1469,9 @@ interface DashboardModule {
   label: string;
   icon: React.ElementType;
   count?: number | undefined;
+  // Texto pronto para exibir no lugar do número (ex.: valor em R$).
+  // Quando presente, vale ele — o count numérico continua como fallback.
+  countDisplay?: string | undefined;
   countLabel?: string | undefined;
   order?: number | undefined;
 }
@@ -1475,7 +1495,7 @@ function ModuleCard({ module, isLoading, onHotspotClick }: { module: DashboardMo
             ) : (
               <div className="min-w-0">
                 <p className="font-display text-2xl font-black text-primary tracking-tighter sm:text-3xl">
-                  {module.count ?? 0}
+                  {module.countDisplay ?? module.count ?? 0}
                 </p>
                 <p className="mt-1 line-clamp-2 text-xs font-medium text-muted-foreground/90 sm:text-sm">{module.countLabel}</p>
               </div>
