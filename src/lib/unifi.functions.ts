@@ -111,8 +111,10 @@ export type UnifiGuestPortal = {
   };
   controller: { id: string; name: string };
   // getUnifiGuestPortal só devolve o objeto quando o portal existe
-  // (retorna null caso contrário), então aqui nunca é null.
-  portal: NonNullable<Awaited<ReturnType<typeof getPortal>>>;
+  // (retorna null caso contrário), então aqui nunca é null. E nunca é a
+  // variante de ciclo suspenso: ela é devolvida como `{ suspended: true }`
+  // no nível de cima, antes de montar este objeto.
+  portal: Exclude<NonNullable<Awaited<ReturnType<typeof getPortal>>>, { suspended: boolean }>;
   targetKind: "company" | "branch";
   targetId: string;
 };
@@ -177,7 +179,7 @@ export const getUnifiGuestPortal = createServerFn({ method: "GET" })
   .validator((data: unknown) =>
     z.object({ site: z.string().trim().min(1).max(120), apMac: z.string().trim().max(100).optional() }).parse(data),
   )
-  .handler(async ({ data }): Promise<UnifiGuestPortal | null> => {
+  .handler(async ({ data }): Promise<UnifiGuestPortal | { suspended: true; companyName: string } | null> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const resolved = await resolveUnifiSite(supabaseAdmin, {
       siteName: data.site,
@@ -213,8 +215,16 @@ export const getUnifiGuestPortal = createServerFn({ method: "GET" })
     if (!slug) return null;
     const target = await resolvePortalTarget(supabaseAdmin, slug);
     if (!target) return null;
+    // Ciclo suspenso (Bloco 2): a rota mostra a tela de suspensão em vez
+    // do formulário — sem check-in novo e sem erro técnico.
+    if (target.kind === "suspended") {
+      return { suspended: true as const, companyName: target.companyName };
+    }
     const portal = await getPortal({ data: { slug } });
     if (!portal) return null;
+    if ("suspended" in portal && portal.suspended) {
+      return { suspended: true as const, companyName: portal.companyName };
+    }
     return {
       site: {
         id: site.id,
@@ -461,6 +471,11 @@ export const authorizeUnifiGuest = createServerFn({ method: "POST" })
     if (!slug) throw new Error("Portal indisponível para este Wi-Fi.");
     const target = await resolvePortalTarget(supabaseAdmin, slug);
     if (!target) throw new Error("Portal indisponível para este Wi-Fi.");
+    if (target.kind === "suspended") {
+      throw new Error(
+        "O Wi-Fi deste local está temporariamente suspenso. Fale com a equipe do estabelecimento.",
+      );
+    }
 
     const request = getRequest();
     const requestIp =

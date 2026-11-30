@@ -35,6 +35,9 @@ export const ADMIN_AUDIT_ACTIONS = [
   "reseller.delete",
   "reseller.credit_grant",
   "reseller.kit_generated",
+  "reseller.billing_renewed",
+  "reseller.billing_past_due",
+  "reseller.billing_suspended",
   "unifi.controller_create",
   "unifi.site_provisioned",
 ] as const;

@@ -23,6 +23,12 @@ export type AccessInfo = {
   activationLimit?: number | null;
   mustChangePassword?: boolean;
   tempPasswordUntil?: string | null;
+  /** White-label leve (Bloco 2): marca do provedor da empresa, quando há. */
+  resellerBrandName?: string | null;
+  /** Nome da revenda (fallback quando ela só tem logo, sem nome de marca). */
+  resellerName?: string | null;
+  /** Logo da marca do provedor — só o revendedor vê a própria no painel. */
+  resellerBrandLogoUrl?: string | null;
 };
 
 const ROLE_PRIORITY: AppRole[] = ["adm", "revenda", "matriz", "filial"];
@@ -50,6 +56,30 @@ function subscribeToAccessChanges(queryClient: QueryClient) {
       activeListener.unsubscribe();
       authListeners.delete(queryClient);
     }
+  };
+}
+
+/**
+ * Marca do provedor (white-label leve, Bloco 2). Best-effort e tolerante
+ * à migration ainda não aplicada: sem as colunas, a leitura falha e
+ * devolve nulls (o painel segue com a Manos Tech).
+ */
+async function fetchResellerBrand(
+  resellerId: string | null | undefined,
+): Promise<{ brandName: string | null; brandLogoUrl: string | null; resellerName: string | null }> {
+  const empty = { brandName: null, brandLogoUrl: null, resellerName: null };
+  if (!resellerId) return empty;
+  const { data, error } = await supabase
+    .from("resellers")
+    .select("name, brand_name, brand_logo_url")
+    .eq("id", resellerId)
+    .maybeSingle();
+  if (error || !data) return empty;
+  const row = data as { name?: string | null; brand_name?: string | null; brand_logo_url?: string | null };
+  return {
+    brandName: row.brand_name?.trim() ? row.brand_name.trim() : null,
+    brandLogoUrl: row.brand_logo_url ?? null,
+    resellerName: row.name ?? null,
   };
 }
 
@@ -117,6 +147,9 @@ export function useAccess() {
       let platformName: string | null = null;
       let platformLogo: string | null = null;
       let platformLogoRelatorios: string | null = null;
+      let resellerBrandName: string | null = null;
+      let resellerBrandLogoUrl: string | null = null;
+      let resellerName: string | null = null;
 
       let activationLimit: number | null = null;
       platformName = pSettings?.display_name ?? "Manos Tech";
@@ -128,7 +161,7 @@ export function useAccess() {
         const { data: basics } = await supabase
           .from("companies")
           .select(
-            "id, name, trade_name, legal_name, blocked, billing_blocked, logo_url, activation_limit",
+            "id, name, trade_name, legal_name, blocked, billing_blocked, logo_url, activation_limit, reseller_id",
           )
           .eq("id", primary.company_id)
           .maybeSingle();
@@ -139,10 +172,26 @@ export function useAccess() {
         companyBlocked = Boolean(company?.blocked || company?.billing_blocked);
         logoUrl = company?.logo_url ?? null;
         activationLimit = basics?.activation_limit ?? 0;
+        // Marca do provedor da empresa (white-label leve, Bloco 2).
+        const companyResellerId = (company as { reseller_id?: string | null } | null)?.reseller_id ?? null;
+        if (companyResellerId) {
+          const brand = await fetchResellerBrand(companyResellerId);
+          resellerBrandName = brand.brandName;
+          resellerBrandLogoUrl = brand.brandLogoUrl;
+          resellerName = brand.resellerName;
+        }
         // Log solicitado para auditoria
         console.log(
           `[useAccess] Empresa: ${primary.company_id} | Limite Filiais: ${activationLimit}`,
         );
+      }
+
+      // O revendedor vê a PRÓPRIA marca no painel dele (white-label leve).
+      if (primary?.role === "revenda" && primary?.reseller_id) {
+        const brand = await fetchResellerBrand(primary.reseller_id);
+        resellerBrandName = brand.brandName;
+        resellerBrandLogoUrl = brand.brandLogoUrl;
+        resellerName = brand.resellerName;
       }
 
       // Filial usa a logo da própria unidade quando houver; senão herda a da matriz.
@@ -181,6 +230,9 @@ export function useAccess() {
         platformLogo,
         platformLogoRelatorios,
         activationLimit,
+        resellerBrandName,
+        resellerBrandLogoUrl,
+        resellerName,
       };
     },
 

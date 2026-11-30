@@ -50,6 +50,15 @@ export const Route = createFileRoute("/guest/s/$site")({
   component: UnifiGuestPortalPage,
 });
 
+type UnifiPortalData = NonNullable<Awaited<ReturnType<typeof getUnifiGuestPortal>>>;
+
+/** O loader devolve o portal normal ou a variante de ciclo suspenso. */
+function isSuspendedUnifiPortal(
+  portal: UnifiPortalData,
+): portal is { suspended: true; companyName: string } {
+  return "suspended" in portal;
+}
+
 function PortalShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-dvh items-center justify-center bg-background px-4 py-8">
@@ -93,6 +102,19 @@ function UnifiGuestPortalPage() {
         <p className="mt-2 text-sm text-muted-foreground">
           Não conseguimos identificar o Wi-Fi deste local. Avise a equipe do estabelecimento
           ou tente reconectar à rede.
+        </p>
+      </PortalShell>
+    );
+  }
+
+  // Ciclo suspenso (Bloco 2): tela clara, sem formulário de check-in.
+  if (isSuspendedUnifiPortal(portal)) {
+    return (
+      <PortalShell>
+        <h1 className="text-xl font-semibold">Wi-Fi temporariamente suspenso</h1>
+        <p className="mt-2 text-sm text-muted-foreground">
+          O Wi-Fi de {portal.companyName} está suspenso no momento. Fale com a equipe do
+          estabelecimento para mais informações.
         </p>
       </PortalShell>
     );

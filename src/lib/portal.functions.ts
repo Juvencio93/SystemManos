@@ -26,6 +26,12 @@ export const getPortal = createServerFn({ method: "GET" })
     const target = await resolvePortalTarget(supabaseAdmin, data.slug);
     if (!target) return null;
 
+    // Ciclo suspenso (Bloco 2): a rota mostra a tela de suspensão em vez
+    // do formulário — sem check-in novo e sem erro técnico.
+    if (target.kind === "suspended") {
+      return { suspended: true as const, companyName: target.companyName };
+    }
+
     // Os assets do portal (logo, banners, patrocinadores) são exibidos para
     // QUALQUER visitante do Wi-Fi cativo: o bucket "campaign-assets" é público
     // para leitura (ver migration correspondente). Por isso usamos URL pública
@@ -71,6 +77,7 @@ export const getPortal = createServerFn({ method: "GET" })
       redirectUrl: target.redirectUrl,
       appearance: target.appearance,
       sponsors,
+      resellerBrandName: target.resellerBrandName,
     };
   });
 
@@ -80,6 +87,11 @@ export const submitPortalLead = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const target = await resolvePortalTarget(supabaseAdmin, data.slug);
     if (!target) throw new Error("Portal indisponivel");
+    if (target.kind === "suspended") {
+      throw new Error(
+        "O Wi-Fi deste local está temporariamente suspenso. Fale com a equipe do estabelecimento.",
+      );
+    }
 
     // Throttle public check-ins before any visitor, lead or connection writes.
     const request = getRequest();

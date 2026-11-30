@@ -57,6 +57,18 @@ import {
   type ClientKitResult,
 } from "@/components/app/reseller-client-kit-dialog";
 import { createResellerLogin, deleteReseller } from "@/lib/reseller-access.functions";
+import type { Database } from "@/integrations/supabase/types";
+import { billingStatusLabel } from "@/lib/reseller-billing.constants";
+import { getResellerClientWallet, renewCompanyNow } from "@/lib/reseller-billing.functions";
+import {
+  clearResellerBrandLogo,
+  finalizeResellerBrandLogoUpload,
+  getResellerBrand,
+  updateResellerBrand,
+} from "@/lib/reseller-brand.functions";
+import { MAX_BRAND_LOGO_BYTES } from "@/lib/campaign-upload-validation";
+import { removeReplacedAsset } from "@/lib/storage-cleanup";
+import { extractStoragePath } from "@/lib/storage-path";
 
 export const Route = createFileRoute("/_authenticated/revendas")({
   head: () => ({ meta: [{ title: "Revendas | Manos Tech" }] }),
@@ -72,6 +84,8 @@ type ResellerForm = {
   notes: string;
   initialCredits: string;
   loginPassword: string;
+  /** Nome da marca (white-label, Bloco 2) — só vale após a migration. */
+  brand_name: string;
 };
 const emptyForm: ResellerForm = {
   name: "",
@@ -82,7 +96,20 @@ const emptyForm: ResellerForm = {
   notes: "",
   initialCredits: "0",
   loginPassword: "",
+  brand_name: "",
 };
+
+/** Erro amigável quando a coluna brand_name ainda não existe (pré-migration). */
+function friendlyBrandError(error: { message?: string | null }): Error {
+  if ((error.message ?? "").toLowerCase().includes("brand_name")) {
+    return new Error(
+      "A marca da revenda ainda não está disponível — aplique a migration do Bloco 2 primeiro.",
+    );
+  }
+  return error instanceof Error
+    ? error
+    : new Error(error.message ?? "Não foi possível salvar a revenda.");
+}
 const money = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 
 export function ResellersPage() {
@@ -225,18 +252,27 @@ export function ResellersPage() {
 
   const saveReseller = useMutation({
     mutationFn: async () => {
-      const payload = {
-        name: form.name.trim(),
+      const name = form.name.trim();
+      const contactEmail = form.contact_email.trim();
+      // Payload tipado como Insert da tabela: o .update/.insert do cliente
+      // tipado aceita (o Insert exige `name`, que o Update deixa opcional —
+      // o inverso não compilaria no .insert).
+      const payload: Database["public"]["Tables"]["resellers"]["Insert"] = {
+        name,
         document: form.document.trim() || null,
-        contact_email: form.contact_email.trim() || null,
+        contact_email: contactEmail || null,
         contact_phone: form.contact_phone.trim() || null,
         status: form.status,
         notes: form.notes.trim() || null,
       };
-      if (!payload.name) throw new Error("Informe o nome da revenda.");
+      // White-label (Bloco 2): a chave só entra no payload quando há nome —
+      // pré-migration, a coluna não existe e o PostgREST rejeitaria o save.
+      const brandName = form.brand_name.trim();
+      if (brandName) payload.brand_name = brandName;
+      if (!name) throw new Error("Informe o nome da revenda.");
       if (editingId) {
         const { error } = await supabase.from("resellers").update(payload).eq("id", editingId);
-        if (error) throw error;
+        if (error) throw friendlyBrandError(error);
         return { resellerId: editingId };
       }
       const initialCredits = Number(form.initialCredits || 0);
@@ -247,8 +283,8 @@ export function ResellersPage() {
         .insert(payload)
         .select("id")
         .single();
-      if (error) throw error;
-      if (!payload.contact_email)
+      if (error) throw friendlyBrandError(error);
+      if (!contactEmail)
         throw new Error("Informe o e-mail que será usado no login da revenda.");
       if (!form.loginPassword) throw new Error("Defina a senha inicial da revenda.");
       if (form.loginPassword.length < 8) throw new Error("A senha deve ter ao menos 8 caracteres.");
@@ -265,7 +301,7 @@ export function ResellersPage() {
       await createLogin({
         data: {
           resellerId: reseller.id,
-          email: payload.contact_email,
+          email: contactEmail,
           password: form.loginPassword,
         },
       });
@@ -426,6 +462,7 @@ export function ResellersPage() {
       notes: reseller.notes || "",
       initialCredits: "0",
       loginPassword: "",
+      brand_name: reseller.brand_name || "",
     });
     setDialogOpen(true);
   };
@@ -780,6 +817,8 @@ export function ResellersPage() {
                       })}
                     </div>
                   )}
+                  {/* Carteira de clientes (Bloco 2): ciclo, carência, renovação e extrato. */}
+                  <ResellerBillingPanel resellerId={reseller.id} />
                   {/* Controllers UniFi da revenda (Fase 1 do adapter). */}
                   <div className="rounded-lg border border-white/10 px-3 py-2.5 text-sm">
                     <div className="flex items-center justify-between gap-2">
@@ -873,6 +912,8 @@ export function ResellersPage() {
                       </div>
                     )}
                   </div>
+                  {/* Sua marca (Bloco 2): só o revendedor vê a própria. */}
+                  {isReseller ? <ResellerBrandSection resellerId={reseller.id} /> : null}
                   <div className="flex flex-wrap gap-2 border-t border-white/10 pt-4">
                     {isAdm && (
                       <>
@@ -968,6 +1009,18 @@ export function ResellersPage() {
                 onChange={(event) => setForm({ ...form, name: event.target.value })}
                 placeholder="Ex.: Revenda Ana"
               />
+            </Field>
+            <Field label="Nome da marca (white-label)">
+              <Input
+                value={form.brand_name}
+                maxLength={80}
+                onChange={(event) => setForm({ ...form, brand_name: event.target.value })}
+                placeholder="Ex.: Alpha Wi-Fi"
+              />
+              <p className="text-xs text-muted-foreground">
+                Aparece como “Fornecido por [marca]” no Wi-Fi dos clientes e no topo do painel
+                da revenda. Deixe em branco para seguir como Manos Tech.
+              </p>
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="CPF ou CNPJ">
@@ -1262,6 +1315,285 @@ function MetricCard({
         </div>
       </CardContent>
     </Card>
+  );
+}
+
+function billingStatusBadgeClass(status: string): string {
+  if (status === "past_due") return "border-amber-500/40 text-amber-300";
+  if (status === "suspended") return "border-red-500/40 text-red-300";
+  return "border-emerald-500/40 text-emerald-300";
+}
+
+/**
+ * Carteira de clientes (Bloco 2): por empresa vinculada, o status do
+ * ciclo, a próxima renovação, os equipamentos e o botão "Renovar agora"
+ * (só carência e suspensa), mais o extrato de créditos (fechado por
+ * padrão). Sem a migration aplicada, a seção simplesmente não aparece.
+ */
+function ResellerBillingPanel({ resellerId }: { resellerId: string }) {
+  const queryClient = useQueryClient();
+  const getWallet = useServerFn(getResellerClientWallet);
+  const renewFn = useServerFn(renewCompanyNow);
+
+  const wallet = useQuery({
+    queryKey: ["reseller-wallet", resellerId],
+    queryFn: () => getWallet({ data: { resellerId } }),
+  });
+  const renewMutation = useMutation({
+    mutationFn: (companyId: string) => renewFn({ data: { companyId } }),
+    onSuccess: async (result) => {
+      await queryClient.invalidateQueries({ queryKey: ["reseller-wallet", resellerId] });
+      await queryClient.invalidateQueries({ queryKey: ["reseller-companies"] });
+      toast.success(
+        result.nextPeriodEnd
+          ? `Empresa renovada. Próxima renovação em ${new Date(result.nextPeriodEnd).toLocaleDateString("pt-BR")}.`
+          : "Empresa renovada.",
+      );
+    },
+    onError: (error: Error) => toast.error(error.message || "Não foi possível renovar."),
+  });
+
+  if (wallet.isPending) {
+    return <p className="text-sm text-muted-foreground">Carregando carteira de clientes…</p>;
+  }
+  if (wallet.isError || !wallet.data || !wallet.data.available) return null;
+  const data = wallet.data;
+
+  return (
+    <div className="space-y-3">
+      <div className="rounded-lg border border-white/10 px-3 py-2.5 text-sm">
+        <p className="flex items-center gap-2 font-semibold">
+          <Wallet className="size-4 text-primary" />
+          Carteira de clientes
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Cada empresa renova sozinha a cada 30 dias com 1 crédito. Sem crédito, ela entra em
+          carência de 5 dias e depois é suspensa — o Wi-Fi dela para de aceitar novos check-ins.
+        </p>
+        {data.companies.length === 0 ? (
+          <p className="mt-2 text-xs text-muted-foreground">Nenhuma empresa cliente ainda.</p>
+        ) : (
+          <div className="mt-2 space-y-2">
+            {data.companies.map((company) => (
+              <div key={company.id} className="rounded-lg border border-white/10 px-3 py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-medium">{company.tradeName || company.name || "Empresa"}</p>
+                  <Badge variant="outline" className={billingStatusBadgeClass(company.billingStatus)}>
+                    {billingStatusLabel(company.billingStatus)}
+                    {company.billingStatus === "past_due"
+                      ? ` — ${company.graceDaysRemaining} dia(s) restante(s)`
+                      : ""}
+                  </Badge>
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Mensalidade {money.format(company.monthlyPrice)} · {company.units} unidade(s) ·{" "}
+                  {company.equipmentCount} equipamento(s) · Ciclo {company.currentCycle}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Próxima renovação:{" "}
+                  {company.currentPeriodEnd
+                    ? new Date(company.currentPeriodEnd).toLocaleDateString("pt-BR")
+                    : "—"}
+                </p>
+                {company.canRenewNow ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="mt-2 h-7 px-2 text-xs"
+                    disabled={renewMutation.isPending}
+                    onClick={() => renewMutation.mutate(company.id)}
+                  >
+                    Renovar agora
+                  </Button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <details className="rounded-lg border border-white/10 px-3 py-2.5 text-sm">
+        <summary className="cursor-pointer font-semibold">Extrato de créditos</summary>
+        {data.statement.length === 0 ? (
+          <p className="mt-2 text-xs text-muted-foreground">Nenhum débito registrado ainda.</p>
+        ) : (
+          <ul className="mt-2 space-y-1 text-xs text-muted-foreground">
+            {data.statement.map((entry) => (
+              <li key={entry.id} className="flex justify-between gap-2">
+                <span>
+                  {entry.companyName} — ciclo {entry.cycleNumber}
+                </span>
+                <span>{new Date(entry.debitedAt).toLocaleDateString("pt-BR")}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </details>
+    </div>
+  );
+}
+
+/**
+ * Sua marca (Bloco 2): nome e logo da revenda — o nome aparece como
+ * "Fornecido por [marca]" no rodapé do Wi-Fi dos clientes e a marca
+ * aparece no topo do próprio painel do revendedor. Upload com o mesmo
+ * padrão da logo da plataforma: até 500 KB, bucket `brand-assets`,
+ * Cache-Control imutável. Sem a migration, a seção não aparece.
+ */
+function ResellerBrandSection({ resellerId }: { resellerId: string }) {
+  const queryClient = useQueryClient();
+  const getBrand = useServerFn(getResellerBrand);
+  const updateBrandFn = useServerFn(updateResellerBrand);
+  const finalizeLogoFn = useServerFn(finalizeResellerBrandLogoUpload);
+  const clearLogoFn = useServerFn(clearResellerBrandLogo);
+  // null = ainda não digitou (mostra o nome salvo); string = edição em curso.
+  const [brandNameInput, setBrandNameInput] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+
+  const brand = useQuery({
+    queryKey: ["reseller-brand", resellerId],
+    queryFn: () => getBrand({ data: { resellerId } }),
+  });
+
+  const saveName = useMutation({
+    mutationFn: (brandName: string | null) =>
+      updateBrandFn({ data: { resellerId, brandName } }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["reseller-brand", resellerId] });
+      await queryClient.invalidateQueries({ queryKey: ["access"] });
+      setBrandNameInput(null);
+      toast.success("Nome da marca salvo.");
+    },
+    onError: (error: Error) => toast.error(error.message || "Não foi possível salvar."),
+  });
+
+  const clearLogo = useMutation({
+    mutationFn: () => clearLogoFn({ data: { resellerId } }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["reseller-brand", resellerId] });
+      await queryClient.invalidateQueries({ queryKey: ["access"] });
+      toast.success("Logo da marca removida.");
+    },
+    onError: (error: Error) => toast.error(error.message || "Não foi possível remover."),
+  });
+
+  const handleLogoFile = async (file: File) => {
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      toast.error("Use uma imagem PNG, JPG ou WebP.");
+      return;
+    }
+    if (file.size > MAX_BRAND_LOGO_BYTES) {
+      toast.error("A imagem tem mais de 500 KB. Use uma imagem menor.");
+      return;
+    }
+    setUploading(true);
+    try {
+      const { data: authData, error: authError } = await supabase.auth.getUser();
+      if (authError || !authData.user) throw new Error("Sessão inválida para enviar a imagem.");
+      const path = `logos/${authData.user.id}/${Date.now()}-${file.name.replace(/[^a-zA-Z0-9.]/g, "_")}`;
+      const { data: uploadData, error: uploadError } = await supabase.storage
+        .from("brand-assets")
+        .upload(path, file, {
+          cacheControl: "public, max-age=31536000, immutable",
+        });
+      if (uploadError) throw uploadError;
+      const previousLogoUrl = brand.data?.available ? brand.data.brandLogoUrl : null;
+      const result = await finalizeLogoFn({
+        data: {
+          resellerId,
+          bucket: "brand-assets",
+          objectPath: uploadData.path,
+          size: file.size,
+          mimeType: file.type as "image/png" | "image/jpeg" | "image/webp",
+        },
+      });
+      const previousPath = extractStoragePath("brand-assets", previousLogoUrl);
+      const newPath = extractStoragePath("brand-assets", result.publicUrl);
+      if (previousPath && previousPath !== newPath) {
+        removeReplacedAsset("brand-assets", previousPath);
+      }
+      await queryClient.invalidateQueries({ queryKey: ["reseller-brand", resellerId] });
+      await queryClient.invalidateQueries({ queryKey: ["access"] });
+      toast.success("Logo da marca atualizada.");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Falha ao enviar a logo.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  if (brand.isPending) {
+    return <p className="text-sm text-muted-foreground">Carregando sua marca…</p>;
+  }
+  if (brand.isError || !brand.data || !brand.data.available) return null;
+  const brandData = brand.data;
+  const currentName = brandNameInput ?? brandData.brandName ?? "";
+
+  return (
+    <div className="rounded-lg border border-white/10 px-3 py-2.5 text-sm">
+      <p className="flex items-center gap-2 font-semibold">
+        <Store className="size-4 text-primary" />
+        Sua marca
+      </p>
+      <p className="mt-1 text-xs text-muted-foreground">
+        O nome aparece como “Fornecido por [sua marca]” no rodapé do Wi-Fi dos seus clientes e
+        no topo do seu painel. A logo do cliente continua no topo do portal dele.
+      </p>
+      <div className="mt-3 space-y-3">
+        <div className="grid gap-2">
+          <Label htmlFor={`brand-name-${resellerId}`}>Nome da marca</Label>
+          <Input
+            id={`brand-name-${resellerId}`}
+            value={currentName}
+            maxLength={80}
+            placeholder="Ex.: Alpha Wi-Fi"
+            onChange={(event) => setBrandNameInput(event.target.value)}
+          />
+          <div>
+            <Button
+              size="sm"
+              disabled={saveName.isPending}
+              onClick={() => saveName.mutate(currentName.trim() ? currentName.trim() : null)}
+            >
+              Salvar nome
+            </Button>
+          </div>
+        </div>
+        <div className="grid gap-2 border-t border-white/10 pt-3">
+          <Label htmlFor={`brand-logo-${resellerId}`}>Logo da marca (até 500 KB)</Label>
+          {brandData.brandLogoUrl ? (
+            <img
+              src={brandData.brandLogoUrl}
+              alt="Logo da marca"
+              className="h-12 w-12 rounded-md bg-white object-contain p-1"
+            />
+          ) : null}
+          <Input
+            id={`brand-logo-${resellerId}`}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            disabled={uploading}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void handleLogoFile(file);
+              event.target.value = "";
+            }}
+          />
+          {brandData.brandLogoUrl ? (
+            <div>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={clearLogo.isPending}
+                onClick={() => clearLogo.mutate()}
+              >
+                Remover logo
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
   );
 }
 

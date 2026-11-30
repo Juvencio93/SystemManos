@@ -146,6 +146,30 @@ function PortalUnavailable() {
   );
 }
 
+/**
+ * Ciclo suspenso (Bloco 2): o visitante vê que o Wi-Fi está suspenso e
+ * com quem falar — sem erro técnico e sem formulário que não funcionaria.
+ */
+function PortalSuspended({ companyName }: { companyName: string }) {
+  return (
+    <PortalShell>
+      <Card className="glass-panel border-primary/20 rounded-3xl">
+        <CardContent className="space-y-3 p-8 text-center">
+          <Radar className="mx-auto size-8 text-primary" />
+          <h1 className="font-display text-lg font-semibold">Wi-Fi temporariamente suspenso</h1>
+          <p className="text-sm text-muted-foreground">
+            O Wi-Fi de {companyName} está suspenso no momento. Fale com a equipe do
+            estabelecimento para mais informações.
+          </p>
+          <Button asChild variant="outline" size="sm">
+            <Link to="/">Conhecer a Manos Tech</Link>
+          </Button>
+        </CardContent>
+      </Card>
+    </PortalShell>
+  );
+}
+
 function detectDevice(userAgent: string) {
   const ua = userAgent.toLowerCase();
   if (ua.includes("android")) return "android";
@@ -767,6 +791,11 @@ function PortalPage() {
 
   if (!portal) return <PortalUnavailable />;
 
+  // Ciclo suspenso (Bloco 2): tela clara, sem formulário de check-in.
+  if ("suspended" in portal && portal.suspended) {
+    return <PortalSuspended companyName={portal.companyName} />;
+  }
+
   if (done) {
 
   const remainingSeconds = done.checkinBlocked && done.blockedUntil
@@ -919,6 +948,11 @@ function PortalPage() {
       <p className="text-[10px] text-[color:var(--portal-faint)]">
         Tecnologia <span className="font-semibold">Manos Tech</span>
       </p>
+      {portal.resellerBrandName ? (
+        <p className="text-[10px] text-[color:var(--portal-faint)]">
+          Fornecido por <span className="font-semibold">{portal.resellerBrandName}</span>
+        </p>
+      ) : null}
     </div>
   );
 
@@ -1352,7 +1386,9 @@ function PortalSuccess({
   remainingSeconds,
   isDemo = false,
 }: {
-  portal: NonNullable<ReturnType<typeof Route.useLoaderData>>;
+  // A tela de sucesso só existe após um check-in — e check-in não acontece
+  // com o ciclo suspenso (a página devolve PortalSuspended antes do form).
+  portal: Exclude<NonNullable<ReturnType<typeof Route.useLoaderData>>, { suspended: boolean }>;
   done: {
     connectionsCount: number;
     hotspotRedirectUrl?: string | null;
@@ -1590,6 +1626,14 @@ function PortalSuccess({
         <p className="text-[11px] text-[color:var(--portal-muted)]">
           Tecnologia <span className="font-bold text-[color:var(--portal-muted)]">Manos Tech</span>
         </p>
+        {portal.resellerBrandName ? (
+          <p className="text-[11px] text-[color:var(--portal-muted)]">
+            Fornecido por{" "}
+            <span className="font-bold text-[color:var(--portal-muted)]">
+              {portal.resellerBrandName}
+            </span>
+          </p>
+        ) : null}
       </div>
     </PortalShell>
   );

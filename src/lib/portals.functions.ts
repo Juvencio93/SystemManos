@@ -17,6 +17,53 @@ export type PortalItem = {
   city?: string | null;
 };
 
+/**
+ * Flags da empresa que decidem se o portal aparece como ativo na lista.
+ * `billing_status` é `string | null` porque a coluna pode não existir no
+ * banco antes da migration do Bloco 2 ser aplicada (null = sem suspensão).
+ */
+export type PortalCompanyFlags = {
+  blocked?: boolean | null;
+  billing_blocked?: boolean | null;
+  status?: string | null;
+  portal_active?: boolean | null;
+  billing_status?: string | null;
+};
+
+/**
+ * Portal da empresa (Sede) aparece como ativo?
+ * Só 'suspended' tira o portal da lista — 'past_due' (carência) continua
+ * com Wi-Fi funcionando, então não muda o active. Nenhum outro status
+ * muda aqui: blocked, billing_blocked, status e portal_active seguem
+ * valendo como antes.
+ */
+export function isCompanyPortalActive(company: PortalCompanyFlags): boolean {
+  return (
+    !company.blocked &&
+    !company.billing_blocked &&
+    company.status === "ativa" &&
+    company.portal_active !== false &&
+    company.billing_status !== "suspended"
+  );
+}
+
+/**
+ * Empresa-mãe de uma filial/evento deixa o portal derivado ativo?
+ * Mesma regra da Sede, menos o portal_active (que hoje já não entra na
+ * conta das filiais/eventos) — só soma a suspensão por falta de pagamento.
+ */
+export function isParentCompanyPortalActive(
+  company: PortalCompanyFlags | null | undefined,
+): boolean {
+  return (
+    !!company &&
+    !company.blocked &&
+    !company.billing_blocked &&
+    company.status === "ativa" &&
+    company.billing_status !== "suspended"
+  );
+}
+
 export const getPortals = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
@@ -41,7 +88,7 @@ export const getPortals = createServerFn({ method: "GET" })
     let companiesQuery = supabase
       .from("companies")
       .select(
-        "id, name, trade_name, legal_name, portal_slug, portal_active, city, state, status, blocked, billing_blocked, reseller_id",
+        "id, name, trade_name, legal_name, portal_slug, portal_active, city, state, status, blocked, billing_blocked, billing_status, reseller_id",
       );
     let branchesQuery = supabase
       .from("branches")
@@ -109,11 +156,7 @@ export const getPortals = createServerFn({ method: "GET" })
         campaignName:
           activeCampaigns.find((c) => c.company_id === company.id && !c.branch_id && !c.event_id)
             ?.name ?? null,
-        active:
-          !company.blocked &&
-          !company.billing_blocked &&
-          company.status === "ativa" &&
-          (company as any).portal_active !== false,
+        active: isCompanyPortalActive(company as PortalCompanyFlags),
         companyId: company.id,
         companyName: getCompanyDisplayName(company),
         city: company.city,
@@ -133,10 +176,7 @@ export const getPortals = createServerFn({ method: "GET" })
           campaignName: activeCampaigns.find((c) => c.branch_id === b.id)?.name ?? null,
           active:
             (b.active ?? false) &&
-            !!parentCompany &&
-            !parentCompany.blocked &&
-            !parentCompany.billing_blocked &&
-            parentCompany.status === "ativa",
+            isParentCompanyPortalActive(parentCompany as PortalCompanyFlags | null),
           companyId: b.id,
           companyName: getBranchDisplayName(b as Branch),
           parentCompanyId: b.company_id,
@@ -160,10 +200,7 @@ export const getPortals = createServerFn({ method: "GET" })
         campaignName: activeCampaigns.find((c) => c.event_id === e.id)?.name ?? null,
         active:
           (e.status === "ativo" || e.status === "planejado") &&
-          !!parentCompany &&
-          !parentCompany.blocked &&
-          !parentCompany.billing_blocked &&
-          parentCompany.status === "ativa",
+          isParentCompanyPortalActive(parentCompany as PortalCompanyFlags | null),
         companyId: e.id,
         companyName: e.name || "",
         parentCompanyId: e.company_id,
