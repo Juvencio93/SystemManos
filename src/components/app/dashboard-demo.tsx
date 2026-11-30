@@ -622,6 +622,11 @@ export function DashboardDemo() {
         className="live-demo-panel"
         style={panelMinHeight !== undefined ? { minHeight: panelMinHeight } : undefined}
       >
+        <p className="mb-3 flex items-center justify-center">
+          <span className="inline-flex items-center gap-2 rounded-full border border-amber-300/30 bg-amber-300/10 px-3 py-1.5 text-xs font-bold text-amber-200">
+            Demonstração com dados de exemplo
+          </span>
+        </p>
         <ClientDashboardRedesign data={liveInsights} isLoading={false} />
       </div>
     </QueryClientProvider>

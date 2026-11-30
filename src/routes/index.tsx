@@ -5,10 +5,12 @@ import {
   ArrowUp,
   Beer,
   Check,
+  CheckCircle2,
   Croissant,
   Database,
   Gauge,
   Handshake,
+  Lock,
   Megaphone,
   MessageCircle,
   PartyPopper,
@@ -17,12 +19,19 @@ import {
   Scale,
   ShieldCheck,
   Store,
+  Tag,
   Timer,
   UserPlus,
+  Wifi,
   X,
 } from "lucide-react";
 import logo from "@/assets/manos-tech-logo-institutional.png";
-import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import {
+  Accordion,
+  AccordionContent,
+  AccordionItem,
+  AccordionTrigger,
+} from "@/components/ui/accordion";
 import { openPreSaleChat, PreSaleForm } from "@/components/app/pre-sale-form";
 import { CookieBanner } from "@/components/app/cookie-banner";
 import { DashboardDemo } from "@/components/app/dashboard-demo";
@@ -221,16 +230,19 @@ const SOLUCOES: {
   body: string;
   badge?: string;
   hideLink?: boolean;
+  featured?: boolean;
 }[] = [
   {
     Icon: UserPlus,
     title: "Captura de leads",
     body: "Todo visitante vira contato na sua base, automaticamente.",
+    featured: true,
   },
   {
     Icon: Megaphone,
     title: "Campanhas",
     body: "Banners e ofertas direto na tela de conexão do cliente.",
+    featured: true,
   },
   {
     Icon: Database,
@@ -534,6 +546,13 @@ function SalesHomePage() {
             >
               Sou Parceiro
             </a>
+            <button
+              type="button"
+              onClick={openPreSaleChat}
+              className="hidden rounded-full bg-cyan-400 px-3.5 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-300 md:inline-flex md:items-center md:justify-center"
+            >
+              Solicitar Proposta
+            </button>
             <Link
               to="/auth"
               className="rounded-full border border-white/15 px-4 py-2 text-sm font-semibold transition hover:border-cyan-400 hover:bg-cyan-400 hover:text-slate-950 focus-visible:border-cyan-400 focus-visible:bg-cyan-400 focus-visible:text-slate-950 active:border-cyan-400 active:bg-cyan-400 active:text-slate-950"
@@ -554,8 +573,8 @@ function SalesHomePage() {
               </h1>
               <p className="mt-6 max-w-2xl text-base leading-7 text-slate-300 sm:text-lg">
                 O <strong>Wi-Fi</strong> do seu estabelecimento deixa de ser só um favor e vira{" "}
-                <strong>ferramenta de vendas</strong>: cada cliente que se conecta vira um
-                contato na sua base.
+                <strong>ferramenta de vendas</strong>: cada cliente que se conecta vira um contato
+                na sua base.
               </p>
               <p className="mt-4 max-w-2xl text-base leading-7 text-slate-300 sm:text-lg">
                 Conheça melhor quem visita seu negócio, transforme acessos em oportunidades e use
@@ -575,15 +594,13 @@ function SalesHomePage() {
                   onClick={openPreSaleChat}
                   className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-cyan-400 px-6 font-bold text-slate-950 transition hover:bg-cyan-400"
                 >
-                  Testar grátis por 14 dias <ArrowRight className="size-4" />
+                  Solicitar Proposta <ArrowRight className="size-4" />
                 </button>
                 <a
-                  href={WHATSAPP_URL}
-                  target="_blank"
-                  rel="noreferrer"
+                  href="#portais"
                   className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full border border-white/15 px-6 font-semibold text-white transition hover:border-white/35"
                 >
-                  Falar no WhatsApp <ArrowRight className="size-4" />
+                  Ver portal real <ArrowRight className="size-4" />
                 </a>
               </div>
               <p className="mt-4 text-sm text-slate-400">
@@ -593,7 +610,14 @@ function SalesHomePage() {
           </ScrollReveal>
 
           <div className="h-full">
-            <ScrollReveal className="h-full" delay={120}><MobileBotecoDemo loop /></ScrollReveal>
+            <ScrollReveal className="h-full" delay={120}>
+              <p className="mb-4 flex items-center justify-center">
+                <span className="inline-flex items-center gap-2 rounded-full border border-cyan-400/30 bg-cyan-400/10 px-3 py-1.5 text-xs font-bold text-cyan-200">
+                  Portal real do seu cliente
+                </span>
+              </p>
+              <MobileBotecoDemo loop />
+            </ScrollReveal>
           </div>
         </div>
       </section>
@@ -601,9 +625,7 @@ function SalesHomePage() {
       <section id="solucoes" className="scroll-mt-20">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
-            <p className="text-xs font-semibold text-slate-400">
-              Soluções
-            </p>
+            <p className="text-xs font-semibold text-slate-400">Soluções</p>
             <h2 className="mt-3 max-w-3xl font-display text-3xl font-semibold tracking-tight sm:text-4xl">
               Tudo que o seu Wi-Fi pode fazer
             </h2>
@@ -612,16 +634,27 @@ function SalesHomePage() {
             </p>
           </ScrollReveal>
           <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {SOLUCOES.map(({ Icon, title, body, badge, hideLink }, index) => (
-              <ScrollReveal key={title} className="h-full" delay={(index % 4) * 80}>
-                <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 transition-colors duration-200 hover:border-cyan-400/40 sm:p-6">
-                  <span className="flex size-12 items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-400" aria-hidden="true">
+            {SOLUCOES.map(({ Icon, title, body, badge, hideLink, featured }, index) => (
+              <ScrollReveal key={title} className="h-full lg:col-span-2" delay={(index % 4) * 80}>
+                <article
+                  className={`h-full rounded-2xl border p-5 transition-colors duration-200 sm:p-6 ${
+                    featured
+                      ? "border-cyan-400/40 bg-gradient-to-b from-cyan-400/[.08] to-[#0B1118] shadow-[0_0_50px_rgba(34,211,238,.10)] hover:border-cyan-400/60"
+                      : "border-white/[.08] bg-[#0B1118] hover:border-cyan-400/40"
+                  }`}
+                >
+                  <span
+                    className="flex size-12 items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-400"
+                    aria-hidden="true"
+                  >
                     <Icon className="size-6" />
                   </span>
                   <h3 className="mt-4 flex flex-wrap items-center gap-2 font-semibold">
                     {title}
                     {badge ? (
-                      <span className="text-[11px] font-semibold text-cyan-300">{badge}</span>
+                      <span className="rounded-full border border-white/10 bg-white/[.04] px-2 py-0.5 text-[11px] font-semibold text-slate-300">
+                        {badge}
+                      </span>
                     ) : null}
                   </h3>
                   <p className="mt-2 text-sm leading-6 text-slate-400">{body}</p>
@@ -643,9 +676,7 @@ function SalesHomePage() {
       <section id="portais" className="scroll-mt-20 border-y border-white/[.07] bg-[#070D13]">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
-            <p className="text-xs font-semibold text-slate-400">
-              Portal real
-            </p>
+            <p className="text-xs font-semibold text-slate-400">Portal real</p>
             <h2 className="mt-3 max-w-3xl font-display text-3xl font-semibold tracking-tight sm:text-4xl">
               Veja o que seu cliente encontra ao se conectar.
             </h2>
@@ -653,7 +684,7 @@ function SalesHomePage() {
               Portal real. Não uma imagem de demonstração.
             </p>
           </ScrollReveal>
-          <div className="mt-12 grid items-center gap-12 lg:grid-cols-2 lg:gap-14">
+          <div className="mt-12 grid items-center gap-12 lg:grid-cols-[1.15fr_.85fr] lg:gap-14">
             <ScrollReveal className="min-w-0">
               <NotebookCheckinDemo />
             </ScrollReveal>
@@ -694,8 +725,7 @@ function SalesHomePage() {
               E você acompanha tudo pelo seu painel.
             </h2>
             <p className="mt-6 max-w-2xl text-base leading-7 text-slate-300">
-              Com a ManosTech, as conexões do seu Wi-Fi deixam de ser apenas acessos à
-              internet.
+              Com a ManosTech, as conexões do seu Wi-Fi deixam de ser apenas acessos à internet.
             </p>
             <p className="mt-4 max-w-2xl text-base leading-7 text-slate-300">
               Você passa a ter informações que ajudam a entender melhor o relacionamento dos
@@ -717,15 +747,13 @@ function SalesHomePage() {
       <section id="controle" className="scroll-mt-20">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
-            <p className="text-xs font-semibold text-slate-400">
-              Controle
-            </p>
+            <p className="text-xs font-semibold text-slate-400">Controle</p>
             <h2 className="mt-3 max-w-3xl font-display text-3xl font-semibold tracking-tight sm:text-4xl">
               Você controla o Wi-Fi dos seus visitantes.
             </h2>
             <p className="mt-6 max-w-2xl text-base leading-7 text-slate-300">
-              No seu painel, você define as regras do Wi-Fi para visitantes — sem
-              precisar chamar ninguém.
+              No seu painel, você define as regras do Wi-Fi para visitantes — sem precisar chamar
+              ninguém.
             </p>
           </ScrollReveal>
           <div className="mt-10 grid gap-4 sm:grid-cols-3">
@@ -734,9 +762,23 @@ function SalesHomePage() {
                 <Gauge className="size-6 text-cyan-400" aria-hidden="true" />
                 <h3 className="mt-3 font-semibold">Velocidade por visitante</h3>
                 <p className="mt-2 text-sm leading-6 text-slate-400">
-                  Defina a velocidade de download e upload que cada visitante usa —
-                  o suficiente para navegar bem, sem sobrecarregar a sua internet.
+                  Defina a velocidade de download e upload que cada visitante usa — o suficiente
+                  para navegar bem, sem sobrecarregar a sua internet.
                 </p>
+                <div className="mt-5 space-y-3" aria-hidden="true">
+                  <div>
+                    <p className="text-[11px] font-semibold text-slate-400">Download</p>
+                    <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-white/[.07]">
+                      <div className="h-full w-[70%] rounded-full bg-cyan-400/70" />
+                    </div>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-semibold text-slate-400">Upload</p>
+                    <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-white/[.07]">
+                      <div className="h-full w-[45%] rounded-full bg-cyan-400/70" />
+                    </div>
+                  </div>
+                </div>
               </article>
             </ScrollReveal>
             <ScrollReveal className="h-full" delay={90}>
@@ -744,9 +786,21 @@ function SalesHomePage() {
                 <Timer className="size-6 text-cyan-400" aria-hidden="true" />
                 <h3 className="mt-3 font-semibold">Tempo de conexão</h3>
                 <p className="mt-2 text-sm leading-6 text-slate-400">
-                  Escolha quanto tempo dura cada check-in e quanto tempo parado
-                  encerra a sessão automaticamente.
+                  Escolha quanto tempo dura cada check-in e quanto tempo parado encerra a sessão
+                  automaticamente.
                 </p>
+                <div className="mt-5" aria-hidden="true">
+                  <div className="flex items-center gap-1.5">
+                    <span className="h-2 flex-1 rounded-full bg-cyan-400/70" />
+                    <span className="h-2 flex-1 rounded-full bg-cyan-400/70" />
+                    <span className="h-2 flex-1 rounded-full bg-white/[.07]" />
+                    <span className="h-2 flex-1 rounded-full bg-white/[.07]" />
+                  </div>
+                  <div className="mt-2 flex items-center justify-between text-[11px] font-semibold text-slate-400">
+                    <span>Check-in</span>
+                    <span>Tempo de sessão</span>
+                  </div>
+                </div>
               </article>
             </ScrollReveal>
             <ScrollReveal className="h-full" delay={180}>
@@ -754,9 +808,18 @@ function SalesHomePage() {
                 <RotateCcw className="size-6 text-cyan-400" aria-hidden="true" />
                 <h3 className="mt-3 font-semibold">Limite de reconexões</h3>
                 <p className="mt-2 text-sm leading-6 text-slate-400">
-                  Defina quantas vezes o mesmo aparelho pode se conectar e por
-                  quanto tempo ele fica bloqueado depois do limite.
+                  Defina quantas vezes o mesmo aparelho pode se conectar e por quanto tempo ele fica
+                  bloqueado depois do limite.
                 </p>
+                <div className="mt-5 flex items-center gap-2" aria-hidden="true">
+                  <span className="size-2.5 rounded-full bg-cyan-400/70" />
+                  <span className="size-2.5 rounded-full bg-cyan-400/70" />
+                  <span className="size-2.5 rounded-full bg-cyan-400/70" />
+                  <span className="mx-1 h-px w-6 bg-white/15" />
+                  <span className="flex size-6 items-center justify-center rounded-full border border-white/15 bg-white/[.04] text-slate-300">
+                    <Lock className="size-3.5" />
+                  </span>
+                </div>
               </article>
             </ScrollReveal>
           </div>
@@ -771,25 +834,33 @@ function SalesHomePage() {
       <section id="como-funciona" className="scroll-mt-20">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
-            <p className="text-xs font-semibold text-slate-400">
-              O que acontece?
-            </p>
+            <p className="text-xs font-semibold text-slate-400">O que acontece?</p>
             <h2 className="mt-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
               Como a ManosTech funciona?
             </h2>
           </ScrollReveal>
-          <div className="mt-10 grid gap-4 sm:grid-cols-2">
-            {STEPS.map(({ num, title, body }, index) => (
-              <ScrollReveal key={title} className="h-full" delay={(index % 2) * 90}>
-                <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 sm:p-6">
-                  <p className="text-[11px] font-semibold text-slate-500">
-                    {num}
-                  </p>
-                  <h3 className="mt-1 font-semibold">{title}</h3>
-                  <p className="mt-2 text-sm leading-6 text-slate-400">{body}</p>
-                </article>
-              </ScrollReveal>
-            ))}
+          <div className="relative mt-10">
+            <div className="mb-6 hidden grid-cols-4 gap-4 lg:grid" aria-hidden="true">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="relative flex items-center">
+                  <span className="size-3 shrink-0 rounded-full border-2 border-cyan-400 bg-[#05080F]" />
+                  {i < 3 ? <span className="h-px flex-1 bg-cyan-400/30" /> : null}
+                </div>
+              ))}
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {STEPS.map(({ num, title, body }, index) => (
+                <ScrollReveal key={title} className="h-full" delay={(index % 4) * 80}>
+                  <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 sm:p-6">
+                    <p className="font-display text-4xl font-bold tabular-nums text-cyan-400">
+                      {num}
+                    </p>
+                    <h3 className="mt-3 font-semibold">{title}</h3>
+                    <p className="mt-2 text-sm leading-6 text-slate-400">{body}</p>
+                  </article>
+                </ScrollReveal>
+              ))}
+            </div>
           </div>
         </div>
       </section>
@@ -797,16 +868,21 @@ function SalesHomePage() {
       <section id="equipamento" className="scroll-mt-20 border-y border-white/[.07] bg-[#070D13]">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
-            <p className="text-xs font-semibold text-slate-400">
-              Equipamento
-            </p>
+            <p className="text-xs font-semibold text-slate-400">Equipamento</p>
             <h2 className="mt-3 max-w-3xl font-display text-3xl font-semibold tracking-tight sm:text-4xl">
               Você não compra equipamento nenhum
             </h2>
-            <p className="mt-4 max-w-2xl leading-7 text-slate-400">
-              A gente leva e instala tudo. O equipamento é nosso e fica com você em comodato
-              enquanto for cliente. Se cancelar, a gente retira.
-            </p>
+            <div className="mt-6 max-w-2xl rounded-2xl border border-cyan-400/40 bg-gradient-to-b from-cyan-400/[.08] to-[#0B1118] p-5 shadow-[0_0_50px_rgba(34,211,238,.10)] sm:p-6">
+              <p>
+                <span className="inline-flex items-center gap-2 rounded-full bg-cyan-400 px-3 py-1 text-xs font-bold text-slate-950">
+                  Equipamento incluso
+                </span>
+              </p>
+              <p className="mt-4 leading-7 text-slate-300">
+                A gente leva e instala tudo. O equipamento é nosso e fica com você em comodato
+                enquanto for cliente. Se cancelar, a gente retira.
+              </p>
+            </div>
           </ScrollReveal>
           <div className="mt-10 grid gap-4 sm:grid-cols-3">
             {[
@@ -828,9 +904,7 @@ function SalesHomePage() {
             ].map(({ num, title, body }, index) => (
               <ScrollReveal key={title} className="h-full" delay={(index % 3) * 80}>
                 <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 sm:p-6">
-                  <p className="text-[11px] font-semibold text-slate-500">
-                    {num}
-                  </p>
+                  <p className="text-[11px] font-semibold text-slate-500">{num}</p>
                   <h3 className="mt-1 font-semibold">{title}</h3>
                   <p className="mt-2 text-sm leading-6 text-slate-400">{body}</p>
                 </article>
@@ -839,9 +913,8 @@ function SalesHomePage() {
           </div>
           <ScrollReveal>
             <p className="mt-8 text-base leading-7 text-slate-300">
-              <strong>Instalação avaliada caso a caso</strong>, com visita,
-              configuração e portal com a sua marca. O valor é combinado com você
-              antes de fechar.
+              <strong>Instalação avaliada caso a caso</strong>, com visita, configuração e portal
+              com a sua marca. O valor é combinado com você antes de fechar.
             </p>
           </ScrollReveal>
         </div>
@@ -850,9 +923,7 @@ function SalesHomePage() {
       <section id="planos" className="scroll-mt-20">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
-            <p className="text-xs font-semibold text-slate-400">
-              Planos
-            </p>
+            <p className="text-xs font-semibold text-slate-400">Planos</p>
             <h2 className="mt-3 max-w-3xl font-display text-3xl font-semibold tracking-tight sm:text-4xl">
               Dois planos para o seu momento
             </h2>
@@ -878,7 +949,12 @@ function SalesHomePage() {
                     "1 estabelecimento",
                   ].map((feature) => (
                     <li key={feature} className="flex items-start gap-2">
-                      <Check className="mt-1 size-4 shrink-0 text-cyan-400" aria-hidden="true" />
+                      <span
+                        className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-cyan-400/15"
+                        aria-hidden="true"
+                      >
+                        <Check className="size-3.5 text-cyan-300" />
+                      </span>
                       {feature}
                     </li>
                   ))}
@@ -900,88 +976,116 @@ function SalesHomePage() {
                 </button>
               </article>
             </ScrollReveal>
-            <ScrollReveal delay={90}>
-              <article
-                className={`group relative flex cursor-pointer flex-col rounded-2xl border bg-[#0B1118] p-5 transition-[border-color,transform] duration-200 sm:p-6 ${profissionalAberto ? "-translate-y-2 border-cyan-400/70" : "border-cyan-400/40 hover:-translate-y-2 hover:border-cyan-400/70"}`}
-                onClick={() => setProfissionalAberto((aberto) => !aberto)}
-                onKeyDown={(event) => {
-                  if (event.target !== event.currentTarget) return;
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    setProfissionalAberto((aberto) => !aberto);
-                  }
-                }}
-                tabIndex={0}
-                role="button"
-                aria-expanded={profissionalAberto}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-semibold">Profissional</h3>
-                  <span className="text-[11px] font-semibold text-cyan-300">Mais escolhido</span>
-                </div>
-                <p className="mt-3 text-sm leading-6 text-slate-400">
-                  Para quem quer vender também pelo WhatsApp.
-                </p>
-                <ul className="mt-5 flex-1 space-y-2.5 text-sm leading-6 text-slate-300">
-                  <li className="flex items-start gap-2">
-                    <Check className="mt-1 size-4 shrink-0 text-cyan-400" aria-hidden="true" />
-                    Tudo do Essencial
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <Check className="mt-1 size-4 shrink-0 text-cyan-400" aria-hidden="true" />
-                    Módulo de Disparos de WhatsApp (em breve)
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <Check className="mt-1 size-4 shrink-0 text-cyan-400" aria-hidden="true" />
-                    Estrutura completa de envio: só quem autorizou recebe, com histórico
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <Check className="mt-1 size-4 shrink-0 text-cyan-400" aria-hidden="true" />
-                    Geração de imagens para banner
-                  </li>
-                  <li className="flex items-start gap-2">
-                    <Check className="mt-1 size-4 shrink-0 text-cyan-400" aria-hidden="true" />
-                    Sem cota inclusa: você paga a Meta direto, por mensagem enviada
-                  </li>
-                </ul>
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    openPreSaleChat();
+            <ScrollReveal delay={90} className="md:-translate-y-2">
+              <div className="h-full rounded-2xl bg-gradient-to-b from-cyan-400/70 via-cyan-400/30 to-cyan-400/10 p-px shadow-[0_20px_60px_rgba(34,211,238,.12)]">
+                <article
+                  className="group relative flex h-full cursor-pointer flex-col rounded-2xl bg-[#0B1118] p-5 transition duration-200 sm:p-6"
+                  onClick={() => setProfissionalAberto((aberto) => !aberto)}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      setProfissionalAberto((aberto) => !aberto);
+                    }
                   }}
-                  className="mt-6 inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-cyan-400 px-6 font-bold text-slate-950 transition hover:bg-cyan-400"
+                  tabIndex={0}
+                  role="button"
+                  aria-expanded={profissionalAberto}
                 >
-                  Solicitar Proposta <ArrowRight className="size-4" />
-                </button>
-                <div
-                  className={`grid transition-[grid-template-rows] duration-500 ease-out ${profissionalAberto ? "grid-rows-[1fr]" : "grid-rows-[0fr] group-hover:grid-rows-[1fr]"}`}
-                >
-                  <div className="overflow-hidden">
-                    <div className="mt-4 space-y-2.5 border-t border-white/[.08] pt-4 text-sm leading-6 text-slate-300">
-                      <p>
-                        <strong className="text-white">Disparo:</strong> você escreve a
-                        mensagem e escolhe quem recebe — só quem autorizou. O envio vai no
-                        ritmo certo, com histórico de quem recebeu e de quem pediu pra não
-                        receber mais.
-                      </p>
-                      <p>
-                        <strong className="text-white">Imagens:</strong> as imagens dos
-                        banners são geradas com a cara do seu negócio, sem você precisar de
-                        designer.
-                      </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-semibold">Profissional</h3>
+                    <span className="rounded-full bg-cyan-400 px-2.5 py-0.5 text-[11px] font-bold text-slate-950">
+                      Mais escolhido
+                    </span>
+                  </div>
+                  <p className="mt-3 text-sm leading-6 text-slate-400">
+                    Para quem quer vender também pelo WhatsApp.
+                  </p>
+                  <ul className="mt-5 flex-1 space-y-2.5 text-sm leading-6 text-slate-300">
+                    <li className="flex items-start gap-2">
+                      <span
+                        className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-cyan-400/15"
+                        aria-hidden="true"
+                      >
+                        <Check className="size-3.5 text-cyan-300" />
+                      </span>
+                      Tudo do Essencial
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span
+                        className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-cyan-400/15"
+                        aria-hidden="true"
+                      >
+                        <Check className="size-3.5 text-cyan-300" />
+                      </span>
+                      Módulo de Disparos de WhatsApp (em breve)
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span
+                        className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-cyan-400/15"
+                        aria-hidden="true"
+                      >
+                        <Check className="size-3.5 text-cyan-300" />
+                      </span>
+                      Estrutura completa de envio: só quem autorizou recebe, com histórico
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span
+                        className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-cyan-400/15"
+                        aria-hidden="true"
+                      >
+                        <Check className="size-3.5 text-cyan-300" />
+                      </span>
+                      Geração de imagens para banner
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <span
+                        className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-cyan-400/15"
+                        aria-hidden="true"
+                      >
+                        <Check className="size-3.5 text-cyan-300" />
+                      </span>
+                      Sem cota inclusa: você paga a Meta direto, por mensagem enviada
+                    </li>
+                  </ul>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openPreSaleChat();
+                    }}
+                    className="mt-6 inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-cyan-400 px-6 font-bold text-slate-950 transition hover:bg-cyan-400"
+                  >
+                    Solicitar Proposta <ArrowRight className="size-4" />
+                  </button>
+                  <div
+                    className={`grid transition-[grid-template-rows] duration-500 ease-out ${profissionalAberto ? "grid-rows-[1fr]" : "grid-rows-[0fr] group-hover:grid-rows-[1fr]"}`}
+                  >
+                    <div className="overflow-hidden">
+                      <div className="mt-4 space-y-2.5 border-t border-white/[.08] pt-4 text-sm leading-6 text-slate-300">
+                        <p>
+                          <strong className="text-white">Disparo:</strong> você escreve a mensagem e
+                          escolhe quem recebe — só quem autorizou. O envio vai no ritmo certo, com
+                          histórico de quem recebeu e de quem pediu pra não receber mais.
+                        </p>
+                        <p>
+                          <strong className="text-white">Imagens:</strong> as imagens dos banners
+                          são geradas com a cara do seu negócio, sem você precisar de designer.
+                        </p>
+                      </div>
                     </div>
                   </div>
-                </div>
-              </article>
+                </article>
+              </div>
             </ScrollReveal>
           </div>
           <ScrollReveal>
             <p className="mx-auto mt-8 max-w-4xl text-xs leading-5 text-slate-400">
-              Instalação avaliada caso a caso. Equipamento em comodato. 14 dias
-              grátis, sem fidelidade, cancela quando quiser. Disparos de WhatsApp (plano
-              Profissional, em breve): os envios são cobrados pela Meta diretamente no cartão
-              do cliente, por mensagem (valor definido pela Meta e pode mudar). A ManosTech não cobra por mensagem enviada.
+              Instalação avaliada caso a caso. Equipamento em comodato. 14 dias grátis, sem
+              fidelidade, cancela quando quiser. Disparos de WhatsApp (plano Profissional, em
+              breve): os envios são cobrados pela Meta diretamente no cartão do cliente, por
+              mensagem (valor definido pela Meta e pode mudar). A ManosTech não cobra por mensagem
+              enviada.
             </p>
           </ScrollReveal>
         </div>
@@ -990,9 +1094,7 @@ function SalesHomePage() {
       <section className="border-y border-white/[.07] bg-[#070D13]">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
-            <p className="text-xs font-semibold text-slate-400">
-              Para quem é
-            </p>
+            <p className="text-xs font-semibold text-slate-400">Para quem é</p>
             <h2 className="mt-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
               Feito para o seu tipo de negócio
             </h2>
@@ -1001,7 +1103,10 @@ function SalesHomePage() {
             {SEGMENTOS.map(({ Icon, title, body }, index) => (
               <ScrollReveal key={title} className="h-full" delay={(index % 4) * 80}>
                 <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 transition-colors duration-200 hover:border-cyan-400/40 sm:p-6">
-                  <span className="flex size-12 items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-400" aria-hidden="true">
+                  <span
+                    className="flex size-12 items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-400"
+                    aria-hidden="true"
+                  >
                     <Icon className="size-6" />
                   </span>
                   <h3 className="mt-4 font-semibold">{title}</h3>
@@ -1010,68 +1115,92 @@ function SalesHomePage() {
               </ScrollReveal>
             ))}
           </div>
+          <ScrollReveal>
+            <p className="mt-8 text-center text-base font-semibold leading-7 text-slate-200">
+              E para qualquer empresa que disponibilize Wi-Fi aos seus clientes.
+            </p>
+          </ScrollReveal>
         </div>
       </section>
 
-      <section id="parceiros" className="scroll-mt-20 border-y border-white/[.07] bg-[#070D13]">
-        <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
+      <section
+        id="parceiros"
+        className="relative scroll-mt-20 overflow-hidden border-y border-white/[.07] bg-[#070D13]"
+      >
+        <div
+          className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,rgba(255,255,255,0.035)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.035)_1px,transparent_1px)] bg-[size:44px_44px] [mask-image:radial-gradient(ellipse_at_center,black_30%,transparent_75%)]"
+          aria-hidden="true"
+        />
+        <div className="relative mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
             <p className="text-xs font-semibold text-slate-400">Para parceiros</p>
             <h2 className="mt-3 max-w-3xl font-display text-3xl font-semibold tracking-tight sm:text-4xl">
               Para Técnicos de TI, Provedores e Integradores
             </h2>
             <p className="mt-6 max-w-2xl text-base leading-7 text-slate-300">
-              Você instala internet e redes nos seus clientes? A ManosTech vira mais um
-              serviço no seu portfólio — sem você precisar criar nada do zero.
+              Você instala internet e redes nos seus clientes? A ManosTech vira mais um serviço no
+              seu portfólio — sem você precisar criar nada do zero.
             </p>
           </ScrollReveal>
-          <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-2">
             <ScrollReveal className="h-full">
-              <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 transition-colors duration-200 hover:border-cyan-400/40 sm:p-6">
-                <span className="flex size-12 items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-400" aria-hidden="true">
+              <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 transition-colors duration-200 hover:border-emerald-400/40 sm:p-6">
+                <span
+                  className="flex size-12 items-center justify-center rounded-xl bg-emerald-400/10 text-emerald-400"
+                  aria-hidden="true"
+                >
                   <PlugZap className="size-6" />
                 </span>
                 <h3 className="mt-4 font-semibold">Kit MikroTik plug &amp; play</h3>
                 <p className="mt-2 text-sm leading-6 text-slate-400">
-                  A configuração do roteador é gerada automaticamente, já testada antes e
-                  depois da instalação, com checagem de saúde e atualização remota. Você
-                  pluga, o sistema cuida do resto.
+                  A configuração do roteador é gerada automaticamente, já testada antes e depois da
+                  instalação, com checagem de saúde e atualização remota. Você pluga, o sistema
+                  cuida do resto.
                 </p>
               </article>
             </ScrollReveal>
             <ScrollReveal className="h-full" delay={80}>
-              <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 transition-colors duration-200 hover:border-cyan-400/40 sm:p-6">
-                <span className="flex size-12 items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-400" aria-hidden="true">
+              <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 transition-colors duration-200 hover:border-emerald-400/40 sm:p-6">
+                <span
+                  className="flex size-12 items-center justify-center rounded-xl bg-emerald-400/10 text-emerald-400"
+                  aria-hidden="true"
+                >
                   <ShieldCheck className="size-6" />
                 </span>
                 <h3 className="mt-4 font-semibold">Isolamento total do caixa</h3>
                 <p className="mt-2 text-sm leading-6 text-slate-400">
-                  A rede dos visitantes fica separada da rede interna: o caixa e o sistema
-                  de vendas nunca ficam no mesmo caminho da internet dos clientes.
+                  A rede dos visitantes fica separada da rede interna: o caixa e o sistema de vendas
+                  nunca ficam no mesmo caminho da internet dos clientes.
                 </p>
               </article>
             </ScrollReveal>
             <ScrollReveal className="h-full" delay={160}>
-              <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 transition-colors duration-200 hover:border-cyan-400/40 sm:p-6">
-                <span className="flex size-12 items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-400" aria-hidden="true">
+              <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 transition-colors duration-200 hover:border-emerald-400/40 sm:p-6">
+                <span
+                  className="flex size-12 items-center justify-center rounded-xl bg-emerald-400/10 text-emerald-400"
+                  aria-hidden="true"
+                >
                   <Scale className="size-6" />
                 </span>
                 <h3 className="mt-4 font-semibold">Privacidade e lei em dia</h3>
                 <p className="mt-2 text-sm leading-6 text-slate-400">
-                  O visitante autoriza o contato na hora, pode sair quando quiser
-                  respondendo SAIR, e tudo fica registrado para auditoria.
+                  O visitante autoriza o contato na hora, pode sair quando quiser respondendo SAIR,
+                  e tudo fica registrado para auditoria.
                 </p>
               </article>
             </ScrollReveal>
             <ScrollReveal className="h-full" delay={240}>
-              <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 transition-colors duration-200 hover:border-cyan-400/40 sm:p-6">
-                <span className="flex size-12 items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-400" aria-hidden="true">
+              <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 transition-colors duration-200 hover:border-emerald-400/40 sm:p-6">
+                <span
+                  className="flex size-12 items-center justify-center rounded-xl bg-emerald-400/10 text-emerald-400"
+                  aria-hidden="true"
+                >
                   <Handshake className="size-6" />
                 </span>
                 <h3 className="mt-4 font-semibold">Painel próprio de revenda</h3>
                 <p className="mt-2 text-sm leading-6 text-slate-400">
-                  Sua carteira de clientes num só lugar, créditos comprados via PIX, e
-                  liberdade para definir sua mensalidade e taxa de instalação.
+                  Sua carteira de clientes num só lugar, créditos comprados via PIX, e liberdade
+                  para definir sua mensalidade e taxa de instalação.
                 </p>
               </article>
             </ScrollReveal>
@@ -1084,9 +1213,7 @@ function SalesHomePage() {
               >
                 Quero ser Parceiro / Revendedor <ArrowRight className="size-4" />
               </a>
-              <p className="text-sm text-slate-400">
-                Cadastre-se grátis e comece quando quiser.
-              </p>
+              <p className="text-sm text-slate-400">Cadastre-se grátis e comece quando quiser.</p>
             </div>
           </ScrollReveal>
         </div>
@@ -1096,9 +1223,7 @@ function SalesHomePage() {
         <div className="mx-auto max-w-4xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
             <div className="max-w-3xl">
-              <p className="text-xs font-semibold text-slate-400">
-                Perguntas frequentes
-              </p>
+              <p className="text-xs font-semibold text-slate-400">Perguntas frequentes</p>
               <h2 className="mt-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
                 Dúvidas comuns
               </h2>
@@ -1106,7 +1231,7 @@ function SalesHomePage() {
             <Accordion type="single" collapsible className="mt-10">
               {FAQ_ITEMS.map((item, index) => (
                 <AccordionItem key={item.q} value={`faq-${index}`} className="border-white/[.08]">
-                  <AccordionTrigger className="text-left text-base font-semibold text-slate-100 hover:text-cyan-400">
+                  <AccordionTrigger className="min-h-14 py-5 text-left text-base font-semibold text-slate-100 hover:text-cyan-400">
                     {item.q}
                   </AccordionTrigger>
                   <AccordionContent className="text-sm leading-7 text-slate-300">
@@ -1133,10 +1258,12 @@ function SalesHomePage() {
         </div>
       </section>
 
-
-
-      <section className="border-t border-white/[.07] bg-[#070D13]">
-        <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
+      <section className="relative overflow-hidden border-t border-white/[.07] bg-[#070D13]">
+        <div
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgba(34,211,238,0.14),transparent_65%)]"
+          aria-hidden="true"
+        />
+        <div className="relative mx-auto max-w-7xl px-5 py-16 text-center sm:px-8 sm:py-20">
           <ScrollReveal>
             <h2 className="font-display text-3xl font-semibold tracking-tight sm:text-4xl">
               Seu cliente já está entrando pela porta.
@@ -1144,17 +1271,17 @@ function SalesHomePage() {
             <p className="mt-3 text-xl font-semibold leading-8 sm:text-2xl">
               Agora faça o Wi-Fi trazer ele de volta.
             </p>
-            <p className="mt-6 max-w-2xl text-base leading-7 text-slate-300">
+            <p className="mx-auto mt-6 max-w-2xl text-base leading-7 text-slate-300">
               Transforme o Wi-Fi do seu estabelecimento em uma ferramenta de relacionamento,
               inteligência e vendas.
             </p>
-            <div className="mt-8 flex flex-col flex-wrap gap-3 sm:flex-row">
+            <div className="mt-8 flex flex-col flex-wrap items-center justify-center gap-3 sm:flex-row">
               <button
                 type="button"
                 onClick={openPreSaleChat}
                 className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-cyan-400 px-6 font-bold text-slate-950 transition hover:bg-cyan-400"
               >
-                Começar 14 dias grátis <ArrowRight className="size-4" />
+                Solicitar Proposta <ArrowRight className="size-4" />
               </button>
               <a
                 href={WHATSAPP_URL}
@@ -1175,7 +1302,9 @@ function SalesHomePage() {
           onClick={() =>
             window.scrollTo({
               top: 0,
-              behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+              behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+                ? "auto"
+                : "smooth",
             })
           }
           aria-label="Subir ao topo"
@@ -1212,7 +1341,10 @@ function SalesHomePage() {
             <Link className="transition hover:text-slate-300" to="/cookies">
               Cookies
             </Link>
-            <a className="transition hover:text-slate-300" href="mailto:contato@manostech-system.com.br">
+            <a
+              className="transition hover:text-slate-300"
+              href="mailto:contato@manostech-system.com.br"
+            >
               contato@manostech-system.com.br
             </a>
             <Link className="transition hover:text-slate-300" to="/auth">
