@@ -463,6 +463,20 @@ export function ResellersPage() {
           new Date(lot.expires_at) > new Date(),
       )
       .reduce((total, lot) => total + lot.remaining_quantity, 0);
+  /** Próximo vencimento entre os lotes válidos (null quando não há crédito ativo). */
+  const nextCreditExpiry = (resellerId: string): string | null => {
+    const valid = (creditLots.data || []).filter(
+      (lot) =>
+        lot.reseller_id === resellerId &&
+        lot.remaining_quantity > 0 &&
+        new Date(lot.expires_at) > new Date(),
+    );
+    if (valid.length === 0) return null;
+    return valid.reduce((earliest, lot) =>
+      new Date(lot.expires_at) < new Date(earliest.expires_at) ? lot : earliest,
+    ).expires_at;
+  };
+  const resellerNextExpiry = nextCreditExpiry(access?.resellerId ?? "");
   return (
     <div className="space-y-6">
       <PageHeader
@@ -516,7 +530,15 @@ export function ResellersPage() {
           <MetricCard icon={Store} label="Unidades sob revendas" value={totalUnits} />
         </> : <>
           <MetricCard icon={Wallet} label="Créditos disponíveis" value={availableCredits(access?.resellerId ?? "")} />
-          <MetricCard icon={ShieldCheck} label="Validade" value={0} />
+          <MetricCard
+            icon={ShieldCheck}
+            label="Validade"
+            value={
+              resellerNextExpiry
+                ? new Date(resellerNextExpiry).toLocaleDateString("pt-BR")
+                : "Sem créditos ativos"
+            }
+          />
           <MetricCard icon={Building2} label="Empresas vinculadas" value={companyList.length} />
         </>}
       </div>
@@ -557,21 +579,21 @@ export function ResellersPage() {
           )}
         </CardContent>
       </Card>
-      <Card className="glass-panel border-primary/20">
-        <CardHeader>
-          <div className="flex items-center gap-3">
-            <ShieldCheck className="size-5 text-primary" />
-            <div>
-              <CardTitle>{isAdm ? "Base da operação de revendas" : "Gestão de créditos"}</CardTitle>
-              <CardDescription>
-                {isAdm
-                  ? "O ADM cadastra revendas, cria o login e vincula Matrizes."
-                  : "Cada crédito possui validade própria. Créditos não utilizados expiram conforme a data indicada."}
-              </CardDescription>
+      {isAdm ? (
+        <Card className="glass-panel border-primary/20">
+          <CardHeader>
+            <div className="flex items-center gap-3">
+              <ShieldCheck className="size-5 text-primary" />
+              <div>
+                <CardTitle>Base da operação de revendas</CardTitle>
+                <CardDescription>
+                  O ADM cadastra revendas, cria o login e vincula Matrizes.
+                </CardDescription>
+              </div>
             </div>
-          </div>
-        </CardHeader>
-      </Card>
+          </CardHeader>
+        </Card>
+      ) : null}
       {isAdm && (
         <div className="flex items-center gap-3">
           <Label htmlFor="reseller-origin-filter" className="whitespace-nowrap text-sm">Filtrar por revenda</Label>
@@ -1226,7 +1248,7 @@ function MetricCard({
 }: {
   icon: typeof Handshake;
   label: string;
-  value: number;
+  value: number | string;
 }) {
   return (
     <Card className="glass-panel border-primary/10">

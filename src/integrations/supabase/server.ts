@@ -252,6 +252,23 @@ export async function getServerSession(): Promise<Omit<ServerSession, "tokens"> 
 }
 
 /**
+ * Papel primário do usuário da sessão atual (ou null sem sessão).
+ * Usado para decidir o destino pós-login (revenda vai direto aos créditos).
+ * Falha-aberto para null: sem papel conhecido, o destino padrão é o dashboard.
+ */
+export async function getCurrentUserRole(): Promise<AppRole | null> {
+  const session = await getServerSession();
+  if (!session) return null;
+  const { supabaseAdmin } = await import("./client.server");
+  try {
+    return await getUserAppRole(supabaseAdmin, session.userId);
+  } catch (err) {
+    console.error("[role] falha ao ler o papel do usuário:", err);
+    return null;
+  }
+}
+
+/**
  * Motivo de expiração do cookie atual, se houver — sem validar tokens nem
  * tocar timestamps. Usado pelo espelho de refresh para não estender uma
  * sessão já expirada.
@@ -321,7 +338,7 @@ export async function getServerSessionForClient(): Promise<ClientSessionResult> 
 /** Resultado do login com senha: sessão direta (não-ADM) ou a etapa
  *  de 2FA (ADM) — ver item 4 da auditoria de login em ./mfa.ts. */
 export type SignInResult =
-  | { kind: "session"; session: Session; sessionStartedAt: number }
+  | { kind: "session"; session: Session; sessionStartedAt: number; role: AppRole | null }
   | { kind: "mfa-verify" }
   | { kind: "mfa-enroll"; qrCode: string; secret: string };
 
@@ -375,7 +392,7 @@ export async function signInWithPasswordServer(
   if (role !== "adm") {
     // Login zera a contagem dos limites: início e atividade = agora.
     setSessionCookie(data.session, { sessionStartedAt: now, lastActivity: now });
-    return { kind: "session", session: data.session, sessionStartedAt: now };
+    return { kind: "session", session: data.session, sessionStartedAt: now, role };
   }
 
   let factors: { id: string }[];

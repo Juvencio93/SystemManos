@@ -45,7 +45,6 @@ import {
   YAxis,
 } from "recharts";
 
-import { AiAgentCard } from "@/components/app/ai-agent-card";
 import { CampanhaDestaqueCard } from "@/components/app/campanha-destaque-card";
 import { WifiVisitantesCard } from "@/components/app/wifi-visitantes-card";
 import { HotspotNetworkMap } from "@/components/app/hotspot-network-map";
@@ -257,12 +256,11 @@ function ResellerDashboard({ access }: { access: AccessInfo | null }) {
     },
   });
   const credits = creditsQuery.data ?? 0;
+  // Só o que é da operação da revenda: empresas vinculadas e créditos.
+  // Os módulos de lojista (Portais & QR, CRM, Relatórios, Financeiro)
+  // mostravam 0 fixo e faziam a conta parecer vazia ou quebrada.
   const modules: DashboardModule[] = [
     { to: "/empresas", label: "Empresas", icon: Building2, count: matrices, countLabel: "Matrizes vinculadas" },
-    { to: "/portais", label: "Portais & QR", icon: QrCode, count: 0, countLabel: "portais da sua rede" },
-    { to: "/visitantes", label: "CRM", icon: Users, count: 0, countLabel: "leads captados" },
-    { to: "/relatorios", label: "Relatórios", icon: FileBarChart, count: 0, countLabel: "indicadores da rede" },
-    { to: "/financeiro", label: "Financeiro", icon: Wallet, count: 0, countLabel: "cobranças da sua rede" },
     { to: "/creditos", label: "Créditos", icon: HandCoins, count: credits, countLabel: "disponíveis para ativação" },
   ];
   return (
@@ -271,7 +269,6 @@ function ResellerDashboard({ access }: { access: AccessInfo | null }) {
       title={`Olá, ${getUserGreetingName(access, "Revenda")}`}
       subtitle="Gerencie sua rede de clientes, unidades e créditos de ativação."
     >
-      <AiAgentCard role="revenda" />
       <div className="mb-10 cards-hero">
         {modules.map((module) => <ModuleCard key={module.label} module={module} isLoading={companiesQuery.isLoading} />)}
       </div>
