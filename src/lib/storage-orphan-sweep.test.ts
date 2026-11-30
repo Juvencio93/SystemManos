@@ -57,6 +57,21 @@ describe("storage orphan sweep (Frente 7)", () => {
     expect(sweepServer).toContain("Falha ao coletar as referências do banco");
   });
 
+  it("treats the never-applied describe tables as zero references instead of aborting (30/11/2026)", () => {
+    // A 1ª varredura (29/11) abortou porque `banner_describe_attachments`
+    // não existe no banco: a migration 20261027020000 nunca foi aplicada.
+    // As duas tabelas dessa migration passam pelo caminho tolerante;
+    // qualquer outro erro de coleta continua abortando tudo (teste acima).
+    expect(sweepServer).toContain("fetchOptionalRows");
+    expect(sweepServer).toContain("Could not find the table");
+    expect(sweepServer).toContain(
+      'fetchOptionalRows(\n    db,\n    "banner_describe_attachments",',
+    );
+    expect(sweepServer).toContain(
+      'fetchOptionalRows(db, "image_generations", "image_url")',
+    );
+  });
+
   it("only sweeps the logos bucket with the explicit opt-in flag (Frente 10)", () => {
     expect(sweepServer).toContain('SWEEP_SKIPPED_BUCKET = "logos"');
     // Sem a chave, o logos nunca entra na lista de buckets varridos.
