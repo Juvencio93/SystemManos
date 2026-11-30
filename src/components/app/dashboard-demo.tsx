@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ClientDashboardRedesign } from "./dashboard/ClientDashboardRedesign";
 import type { Insights } from "@/lib/insights.server";
-import type { ConectadosAgoraDevices, DispositivosHoje } from "@/lib/device.functions";
+import type {
+  ConectadosAgoraDevices,
+  DispositivosHoje,
+} from "@/lib/device.functions";
 import type { RealtimeActivityResponse } from "@/lib/realtime.functions";
 
 /**
@@ -23,65 +26,62 @@ import type { RealtimeActivityResponse } from "@/lib/realtime.functions";
  * seus próprios dados e os exibe — como um SaaS em operação.
  *
  * MODELO — UMA única fonte de verdade (`LiveState`), tudo derivado dela:
- * - Tudo começa com DADOS DE EXEMPLO REALISTAS (nunca zerado): o painel
- *   nasce como um lugar em funcionamento — 142 acessos hoje, 18 conectados
- *   agora, pico no almoço (12h). Os números são fictícios e o selo
- *   "Demonstração com dados de exemplo" fica bem visível no topo do mockup:
- *   nada aqui representa medição real de cliente.
+ * - Tudo começa ZERADO. NADA de count-up rápido: os números sobem UM POR
+ *   VEZ — 1 tick a cada 3s. O visitante que fica 2 minutos vê o
+ *   número ir de 0 a ~40, como um lugar real acumulando movimento.
  * - Cada tick = +1 acesso. Esse +1 acesso se reflete em TODOS os lugares:
- *   - Gráfico "Movimento dos últimos 14 dias": os 13 dias anteriores são
- *     valores de exemplo fixos (98–139); a última barra (hoje) É o
- *     "Acessos hoje", sempre igual. A comparação "vs. mesmo dia da semana
- *     passada" usa o dia de 7 dias atrás (118) — o chip nasce verde.
+ *   - Gráfico "Movimento dos últimos 14 dias": a última barra (hoje) É o
+ *     "Acessos hoje", sempre igual. Os outros 13 dias nascem zerados.
  *   - Tabela "Dispositivos conectados hoje": o acesso vai para UM aparelho —
  *     ou um aparelho novo entra (com 1 acesso) ou um que já está lá soma +1.
  *     MÁXIMO 5 aparelhos distintos; a SOMA dos acessos da tabela é SEMPRE
  *     igual a "Acessos hoje". Nada de totais inflados.
  *   - "Base de clientes": ~70% dos acessos do dia — os clientes que
  *     aceitaram receber mensagens (opt-in): base = Math.round(acessos * 0.7).
- *     Com 142 acessos, 99. "Sua base cresceu N esta semana"
+ *     Com 0 acessos, 0; com 10 acessos, 7. "Sua base cresceu N esta semana"
  *     = base atual (N = base).
- *   - "Conectados agora": nasce em 18 e OSCILA ±1 entre 16 e 21. Sempre
+ *   - "Conectados agora": começa em 0, +1 POR TICK (junto com os
+ *     acessos) até 12 — com 1 acesso, já há 1 conectado: quem acabou de
+ *     conectar aparece na hora. Depois OSCILA ±1 entre 11 e 15. Sempre
  *     igual a celulares + computadores (~75% celulares / ~25% computadores).
  *   - "Sua rede em resumo": os acessos do resumo SÃO os "Acessos hoje"
- *     (nascem em 142 e sobem junto com o resto); os conectados do resumo
- *     são o "Conectados agora" atual; o pico é o pico ao vivo (12h).
- *   - "Calor do Momento" e "Horário de pico": a atividade de exemplo é
- *     concentrada no almoço (12h) e no happy hour (17–18h) — o mapa e o
- *     pico derivam dela.
- * - SEMPRE OS MESMOS DADOS DE EXEMPLO AO CARREGAR: toda visita começa com
- *   os mesmos 142 acessos de demonstração — nenhum estado de visita
- *   anterior é restaurado. Tudo roda 100% no navegador: zero carga no
- *   servidor.
- * - TRAVAS SUAVES: acessos param em ~240, base em ~168 (tetos de segurança
+ *     (nascem em 0 e sobem junto com o resto — nenhum valor fixo
+ *     pré-preenchido); os conectados do resumo são o "Conectados agora"
+ *     atual; o pico é o pico ao vivo (com 0 acessos, "—").
+ *   - "Calor do Momento" e "Horário de pico": cada acesso gera 1 entrada de
+ *     atividade na hora atual — o mapa e o pico derivam dos acessos reais da
+ *     simulação. Com 0 acessos, o mapa fica vazio e o pico indefinido ("—").
+ * - SEMPRE ZERADO AO CARREGAR: toda visita começa do zero, sem exceção
+ *   — nenhum estado de visita anterior é restaurado. Tudo roda 100% no
+ *   navegador: zero carga no servidor.
+ * - TRAVAS SUAVES: acessos param em ~120, base em ~40 (tetos de segurança
  *   que uma visita realista não alcança em poucos minutos).
  * - A altura do container é travada (só cresce, nunca encolhe) via
  *   ResizeObserver, para que nenhuma variação interna mova a rolagem da página.
  * - ZERO .focus(), ZERO scrollIntoView(), ZERO comando de rolagem.
  * - Respeita prefers-reduced-motion: sem animação CSS (o fade-in das linhas
  *   só existe com `no-preference`); os ticks lentos continuam — são
- *   atualização de dados, não animação. Todo mundo nasce com os dados de
- *   exemplo, sem exceção.
+ *   atualização de dados, não animação. Todo mundo nasce em 0, sem exceção.
  */
 
-// Histórico dos 13 dias anteriores ao dia de hoje: valores de exemplo fixos.
-// O gráfico "Movimento dos últimos 14 dias" nasce cheio e só a última
-// barra (hoje) cresce — ela É o "Acessos hoje". O dia de 7 dias atrás
-// (118) é a base da comparação "vs. mesmo dia da semana passada", e o
-// último valor (128, ontem) é a base de `visitantesOntem`.
+// Histórico dos 13 dias anteriores ao dia de hoje: nasce TODO zerado.
+// O gráfico "Movimento dos últimos 14 dias" começa vazio e só a última
+// barra (hoje) cresce — ela É o "Acessos hoje". Isso também zera a base
+// da comparação "vs. mesmo dia da semana passada" (barra de 7 dias atrás),
+// então o chip do card "Acessos hoje" não nasce vermelho.
 const HISTORICAL_TOTALS: readonly number[] = [
-  98, 112, 87, 121, 134, 105, 118, 92, 127, 139, 101, 116, 128,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
-// Ritmo: 1 acesso a cada 3 segundos. Quem fica 2 minutos vê 142→~182.
+// Ritmo: 1 acesso a cada 3 segundos. Quem fica 2 minutos vê 0→~40.
 const INTERVAL_MS = 3000;
 
 // Travas suaves (tetos de segurança, não metas).
-const CAP_ACESSOS = 240;
+const CAP_ACESSOS = 120;
 
-// "Conectados agora": nasce em 18 e oscila entre 16 e 21.
-const CONECTADOS_RAMP = 18;
-const CONECTADOS_MIN = 16;
-const CONECTADOS_MAX = 21;
+// "Conectados agora": rampa até 12, depois oscila entre 11 e 15.
+const CONECTADOS_RAMP = 12;
+const CONECTADOS_MIN = 11;
+const CONECTADOS_MAX = 15;
 
 // Tabela: no máximo 5 aparelhos distintos.
 const MAX_DEVICES = 5;
@@ -114,62 +114,16 @@ type LiveState = {
   lastModelIdx: number;
 };
 
-/**
- * Atividade de exemplo (142 entradas, uma por acesso de hoje): concentrada
- * no almoço (12h, pico) e no happy hour (17–18h). Determinística — toda
- * visita vê os mesmos dados de exemplo.
- */
-const SEED_ACTIVITY_HOURS: readonly [number, number][] = [
-  [8, 6],
-  [9, 10],
-  [10, 12],
-  [11, 14],
-  [12, 28],
-  [13, 18],
-  [14, 10],
-  [15, 8],
-  [16, 10],
-  [17, 12],
-  [18, 14],
-];
-
-function seedActivity(): LiveActivityEntry[] {
-  const activity: LiveActivityEntry[] = [];
-  let n = 0;
-  for (const [hour, count] of SEED_ACTIVITY_HOURS) {
-    for (let i = 0; i < count; i += 1) {
-      n += 1;
-      activity.push({
-        hour,
-        opName: "Loja demo",
-        is_returning: n % 3 === 0,
-        visitor_id: `demo-visitor-${n}`,
-      });
-    }
-  }
-  return activity;
-}
-
-// Estado inicial da demonstração: dados de exemplo realistas, nunca zerado.
-// A soma dos aparelhos (38+31+27+24+22) é SEMPRE igual a "Acessos hoje"
-// (142); base = ~70% dos acessos (99); conectados = 18 (14 celulares + 4
-// computadores, ~75/25).
-const DEMO_LIVE: LiveState = {
-  tick: 142,
-  acessos: 142,
-  base: 99,
-  conectados: 18,
-  celulares: 14,
-  computadores: 4,
-  devices: [
-    { modelo: "iPhone 16 Pro", sistema: "iOS", total: 38 },
-    { modelo: "Samsung Galaxy S24", sistema: "Android", total: 31 },
-    { modelo: "Xiaomi Poco X6", sistema: "Android", total: 27 },
-    { modelo: "iPhone 15", sistema: "iOS", total: 24 },
-    { modelo: "Dell Inspiron", sistema: "Computador", total: 22 },
-  ],
-  activity: seedActivity(),
-  lastModelIdx: 1,
+const ZERO_LIVE: LiveState = {
+  tick: 0,
+  acessos: 0,
+  base: 0,
+  conectados: 0,
+  celulares: 0,
+  computadores: 0,
+  devices: [],
+  activity: [],
+  lastModelIdx: -1,
 };
 
 // Campos do Insights que nunca mudam na simulação (histórico / estrutura).
@@ -177,11 +131,11 @@ const STATIC_INSIGHTS = {
   role: "matriz" as const,
   showFinance: false,
   periodDate: TODAY,
-  // Bases de comparação dos chips DeltaChip: ontem (128, último dia do
-  // histórico) para o chip "vs. mesmo dia da semana passada" não nascer
-  // vermelho, e semana anterior (128) para o resumo semanal.
-  visitantesOntem: 128,
-  conexoesSemanaAnterior: 128,
+  // Bases de comparação dos chips DeltaChip: zeradas para não nascerem
+  // vermelhas enquanto o painel ainda está zerado ("sem movimento no
+  // período" no zero; "movimento começando" em verde quando começar).
+  visitantesOntem: 0,
+  conexoesSemanaAnterior: 0,
   rankingUnidades: [] as Insights["rankingUnidades"],
   topCampanhaSemana: null,
   posicaoRede: null,
@@ -263,7 +217,9 @@ function bestDay(
 }
 
 /** Horário de pico = a hora com mais entradas de atividade. Sem atividade: "—". */
-function peakFromActivity(activity: LiveActivityEntry[]): { pico: string; total: number } {
+function peakFromActivity(
+  activity: LiveActivityEntry[],
+): { pico: string; total: number } {
   if (activity.length === 0) return { pico: "—", total: 0 };
   const counts = new Map<number, number>();
   for (const a of activity) {
@@ -371,10 +327,13 @@ type ConectadosSplit = {
   computadores: number;
 };
 
-/** Oscila ±1 entre 16 e 21 (gente entra e sai). Retorna o split coerente. */
+/** Oscila ±1 entre 11 e 15 (gente entra e sai). Retorna o split coerente. */
 function oscillateConectados(s: ConectadosSplit): ConectadosSplit {
   const delta = Math.random() < 0.5 ? -1 : 1;
-  const next = Math.min(CONECTADOS_MAX, Math.max(CONECTADOS_MIN, s.conectados + delta));
+  const next = Math.min(
+    CONECTADOS_MAX,
+    Math.max(CONECTADOS_MIN, s.conectados + delta),
+  );
   const eff = next - s.conectados;
   if (eff === 1) {
     const r = addConnection(s.celulares, s.computadores);
@@ -388,9 +347,10 @@ function oscillateConectados(s: ConectadosSplit): ConectadosSplit {
 }
 
 /**
- * Com 18 conectados, oscila entre 16 e 21 (gente entra e sai). Quem acabou
- * de conectar aparece na hora: conectados nunca é 0 com acessos > 0. O
- * split (celulares + computadores) soma SEMPRE igual a "conectados".
+ * Rampa até 12 (+1 POR TICK, junto com os acessos) e depois oscila
+ * entre 11 e 15. Quem acabou de conectar aparece na hora: com 1 acesso,
+ * conectados = 1 — nunca 0 com acessos > 0. O split (celulares +
+ * computadores) soma SEMPRE igual a "conectados".
  */
 function stepConectados(s: ConectadosSplit): ConectadosSplit {
   if (s.conectados < CONECTADOS_RAMP) {
@@ -419,7 +379,9 @@ function nextDevices(
     let guard = 0;
     while (
       (idx === lastIdx ||
-        inPool.has(`${ROTATION[idx]?.sistema ?? ""}|${ROTATION[idx]?.modelo ?? ""}`)) &&
+        inPool.has(
+          `${ROTATION[idx]?.sistema ?? ""}|${ROTATION[idx]?.modelo ?? ""}`,
+        )) &&
       guard < 50
     ) {
       idx = Math.floor(Math.random() * ROTATION.length);
@@ -431,7 +393,9 @@ function nextDevices(
     if (inPool.has(`${pick.sistema}|${pick.modelo}`)) {
       const i = Math.floor(Math.random() * pool.length);
       return {
-        devices: pool.map((d, j) => (j === i ? { ...d, total: d.total + 1 } : d)),
+        devices: pool.map((d, j) =>
+          j === i ? { ...d, total: d.total + 1 } : d,
+        ),
         lastModelIdx: lastIdx,
       };
     }
@@ -441,7 +405,9 @@ function nextDevices(
     };
   }
   const i = Math.floor(Math.random() * pool.length);
-  const devices = pool.map((d, j) => (j === i ? { ...d, total: d.total + 1 } : d));
+  const devices = pool.map((d, j) =>
+    j === i ? { ...d, total: d.total + 1 } : d,
+  );
   return { devices, lastModelIdx: lastIdx };
 }
 
@@ -453,7 +419,7 @@ function nextDevices(
  * são guardados à parte.
  */
 function nextLive(prev: LiveState): LiveState {
-  // Trava de segurança: acessos parados em ~240. "Conectados agora"
+  // Trava de segurança: acessos parados em ~120. "Conectados agora"
   // continua oscilando (gente entra e sai), mas nada mais acumula.
   if (prev.acessos >= CAP_ACESSOS) {
     const split = oscillateConectados(prev);
@@ -505,12 +471,14 @@ const LIVE_DEMO_CSS = `
 @keyframes live-demo-row-in { from { opacity: 0; } to { opacity: 1; } }
 `;
 
+
 export function DashboardDemo() {
   const panelRef = useRef<HTMLDivElement | null>(null);
-  // Nasce com os dados de exemplo (SSR/pré-render seguro: nenhum acesso a
-  // window aqui). Os números sobem um por vez, a cada 3s, quando o painel
-  // entra na tela.
-  const [liveInsights, setLiveInsights] = useState<Insights>(() => insightsFromLive(DEMO_LIVE));
+  // Tudo começa ZERADO (SSR/pré-render seguro: nenhum acesso a window aqui).
+  // Os números sobem um por vez, a cada 3s, quando o painel entra na tela.
+  const [liveInsights, setLiveInsights] = useState<Insights>(() =>
+    insightsFromLive(ZERO_LIVE),
+  );
   const [queryClient] = useState(() => {
     const qc = new QueryClient({
       defaultOptions: {
@@ -536,13 +504,13 @@ export function DashboardDemo() {
         },
       },
     });
-    // Pré-carrega as consultas internas do ClientDashboardRedesign — com os
-    // dados de exemplo até os ticks começarem.
-    qc.setQueryData(["conectados-agora-devices"], { celular: 14, computador: 4 });
-    qc.setQueryData(["dispositivos-hoje"], devicesFromLive(DEMO_LIVE));
+    // Pré-carrega as consultas internas do ClientDashboardRedesign — zeradas
+    // até os ticks começarem.
+    qc.setQueryData(["conectados-agora-devices"], { celular: 0, computador: 0 });
+    qc.setQueryData(["dispositivos-hoje"], devicesFromLive(ZERO_LIVE));
     // useAccess() retorna null na landing pública → chave com undefineds.
     qc.setQueryData(["realtime-activity", undefined, undefined, undefined], {
-      activity: DEMO_LIVE.activity,
+      activity: [],
       lastUpdate: new Date().toISOString(),
     } satisfies RealtimeActivityResponse);
     return qc;
@@ -551,7 +519,7 @@ export function DashboardDemo() {
   // Fonte da verdade da simulação: UM ref com o LiveState. Se algum refetch
   // (180s) reescrever o cache das queries, o próximo tick repõe o estado ao
   // vivo a partir daqui.
-  const liveRef = useRef<LiveState>(DEMO_LIVE);
+  const liveRef = useRef<LiveState>(ZERO_LIVE);
 
   // Trava de altura do painel (anti-pulo de rolagem): a altura mínima do
   // container só cresce, nunca encolhe. Se qualquer conteúdo interno
@@ -594,16 +562,18 @@ export function DashboardDemo() {
         celular: live.celulares,
         computador: live.computadores,
       } satisfies ConectadosAgoraDevices);
-      queryClient.setQueryData(["realtime-activity", undefined, undefined, undefined], {
-        activity: live.activity,
-        lastUpdate: new Date().toISOString(),
-      } satisfies RealtimeActivityResponse);
+      queryClient.setQueryData(
+        ["realtime-activity", undefined, undefined, undefined],
+        {
+          activity: live.activity,
+          lastUpdate: new Date().toISOString(),
+        } satisfies RealtimeActivityResponse,
+      );
     };
 
-    // Sempre os mesmos dados de exemplo ao carregar: nada de visita
-    // anterior é restaurado. (O estado inicial já é DEMO_LIVE; os ticks
-    // começam só quando o painel entra na tela. Sem snapshot, sem exceção —
-    // nem com redução de movimento.)
+    // Sempre zerado ao carregar: nada de visita anterior é restaurado.
+    // (O estado inicial já é ZERO_LIVE; os ticks começam só quando o painel
+    // entra na tela. Sem snapshot, sem exceção — nem com redução de movimento.)
 
     const tick = () => {
       const next = nextLive(liveRef.current);
@@ -653,11 +623,11 @@ export function DashboardDemo() {
         style={panelMinHeight !== undefined ? { minHeight: panelMinHeight } : undefined}
       >
         <p className="mb-3 flex items-center justify-center">
-          <span className="inline-flex items-center gap-2 rounded border border-white/15 px-3 py-1.5 text-xs font-medium uppercase tracking-[0.08em] text-slate-300">
+          <span className="inline-flex items-center gap-2 rounded-full border border-amber-300/30 bg-amber-300/10 px-3 py-1.5 text-xs font-bold text-amber-200">
             Demonstração com dados de exemplo
           </span>
         </p>
-        <ClientDashboardRedesign data={liveInsights} isLoading={false} monochrome />
+        <ClientDashboardRedesign data={liveInsights} isLoading={false} />
       </div>
     </QueryClientProvider>
   );

@@ -33,17 +33,17 @@ export function WifiVisitantesDemo() {
       tabIndex={0}
       role="button"
       aria-expanded={open}
-      className="group cursor-pointer overflow-hidden rounded-2xl border border-white/[.08] bg-[#141619] transition-colors duration-200 hover:border-white/20"
+      className="group cursor-pointer overflow-hidden rounded-2xl border border-white/[.08] bg-[#06141B] transition-all duration-300 hover:-translate-y-1 hover:border-cyan-400/40 hover:shadow-[0_8px_32px_rgba(0,192,240,0.18)]"
     >
       {/* Cabeçalho — sempre visível */}
       <div className="flex items-center gap-3 p-5 text-left sm:p-6">
-        <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-white/10 bg-white/[.04]">
-          <Wifi className="size-[18px] text-slate-300" aria-hidden="true" />
+        <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-cyan-400/25 bg-cyan-400/10">
+          <Wifi className="size-5 text-cyan-400" aria-hidden="true" />
         </span>
         <div className="min-w-0">
-          <h3 className="flex flex-wrap items-center gap-2 font-medium text-white">
+          <h3 className="flex flex-wrap items-center gap-2 font-semibold text-white">
             Wi-Fi dos visitantes
-            <span className="text-[10px] font-medium uppercase tracking-[0.08em] text-slate-500">
+            <span className="rounded-full border border-cyan-400/30 bg-cyan-400/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-cyan-300">
               Demonstração
             </span>
           </h3>
@@ -53,7 +53,7 @@ export function WifiVisitantesDemo() {
           </p>
         </div>
         <ChevronDown
-          className={`ml-auto size-5 shrink-0 text-slate-400 transition-transform duration-200 ${open ? "rotate-180" : "group-hover:rotate-180"}`}
+          className={`ml-auto size-5 shrink-0 text-cyan-400 transition-transform duration-500 ${open ? "rotate-180" : "group-hover:rotate-180"}`}
           aria-hidden="true"
         />
       </div>
@@ -85,13 +85,13 @@ export function WifiVisitantesDemo() {
                   <p className="text-[13px] font-medium text-slate-300">
                     {rotulo}
                   </p>
-                  <div className="flex h-11 items-center rounded-md border border-white/10 bg-white/[.04] px-3 text-sm font-medium text-white">
+                  <div className="flex h-11 items-center rounded-md border border-white/10 bg-white/[.04] px-3 text-sm font-semibold text-white">
                     {valor}
                   </div>
                 </div>
               ))}
             </div>
-            <p className="mt-4 text-xs text-slate-500">
+            <p className="mt-4 text-xs italic text-slate-400">
               Demonstração com valores de exemplo.
             </p>
           </div>
