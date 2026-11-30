@@ -97,6 +97,12 @@ export const supabase = new Proxy({} as ReturnType<typeof createSupabaseClient>,
 
 let _hydrated = false;
 let _refreshSyncWired = false;
+// Hidratação em voo compartilhada: no reload, o import do módulo, o
+// RootComponent, o guard das rotas autenticadas e a tela /auth pedem a
+// hidratação ao mesmo tempo — sem isso cada um dispararia um fetchSessionFn
+// próprio (e dois refreshes concorrentes poderiam invalidar o token um do
+// outro). Chamadas concorrentes aguardam a mesma promise.
+let _hydrating: Promise<void> | null = null;
 
 // Chaves legadas do supabase-js (qualquer project ref).
 const LEGACY_TOKEN_KEY = /^sb-.*-auth-token$/;
@@ -282,39 +288,45 @@ export async function expireLocalSession(reason: SessionExpiryReason): Promise<v
  * Idempotente — pode ser chamada à vontade. No modo fallback de preview
  * não faz nada (o localStorage já é a fonte).
  */
-export async function ensureClientSession(): Promise<void> {
-  if (typeof window === "undefined") return;
-  clearLegacyLocalStorage();
-  wireRefreshSync();
-  if (_hydrated || isPreviewAuthFallback()) return;
-  try {
-    const { data: current } = await supabase.auth.getSession();
-    let hasSession = !!current.session;
-    if (!current.session) {
-      const { fetchSessionFn } = await import("./auth-session.functions");
-      const result = await fetchSessionFn();
-      if (result.expired) {
-        // Sessão morreu pelos limites no servidor: desloga localmente e
-        // redireciona com mensagem amigável.
-        await expireLocalSession(result.expired);
-        return;
+export function ensureClientSession(): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
+  if (_hydrated || isPreviewAuthFallback()) return Promise.resolve();
+  if (_hydrating) return _hydrating;
+  _hydrating = (async () => {
+    clearLegacyLocalStorage();
+    wireRefreshSync();
+    try {
+      const { data: current } = await supabase.auth.getSession();
+      let hasSession = !!current.session;
+      if (!current.session) {
+        const { fetchSessionFn } = await import("./auth-session.functions");
+        const result = await fetchSessionFn();
+        if (result.expired) {
+          // Sessão morreu pelos limites no servidor: desloga localmente e
+          // redireciona com mensagem amigável.
+          await expireLocalSession(result.expired);
+          return;
+        }
+        if (result.session) {
+          await supabase.auth.setSession(result.session);
+          _sessionStartedAt = result.sessionStartedAt;
+          hasSession = true;
+        }
       }
-      if (result.session) {
-        await supabase.auth.setSession(result.session);
-        _sessionStartedAt = result.sessionStartedAt;
-        hasSession = true;
+      if (hasSession) {
+        armIdleWatcher();
+        armMaxSessionWatcher();
       }
+      // Só marca depois de concluir sem erro de rede — se a chamada ao
+      // servidor falhar, a próxima chamada tenta de novo.
+      _hydrated = true;
+    } catch {
+      // Sem sessão — segue deslogado; as telas lidam com isso.
+    } finally {
+      _hydrating = null;
     }
-    if (hasSession) {
-      armIdleWatcher();
-      armMaxSessionWatcher();
-    }
-    // Só marca depois de concluir sem erro de rede — se a chamada ao
-    // servidor falhar, a próxima chamada tenta de novo.
-    _hydrated = true;
-  } catch {
-    // Sem sessão — segue deslogado; as telas lidam com isso.
-  }
+  })();
+  return _hydrating;
 }
 
 // Dispara a hidratação o quanto antes no navegador para encurtar a janela

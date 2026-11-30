@@ -37,11 +37,14 @@ export const signInFn = createServerFn({ method: "POST" })
     const result = await signInWithPasswordServer(data.email, data.password);
     if (result.kind === "session") {
       // O client arma o limite máximo de sessão com este instante (ver ./client.ts).
+      // O papel vem junto: o front decide o destino pós-login (revenda vai
+      // direto aos créditos) sem uma segunda chamada ao servidor.
       return {
         ok: true as const,
         kind: "session" as const,
         session: result.session,
         sessionStartedAt: result.sessionStartedAt,
+        role: result.role,
       };
     }
     if (result.kind === "mfa-verify") {
@@ -60,6 +63,14 @@ export const signOutFn = createServerFn({ method: "POST" }).handler(async () => 
   const { destroyServerSession } = await import("./server");
   await destroyServerSession();
   return { ok: true as const };
+});
+
+// Papel primário do usuário da sessão atual (ou null sem sessão).
+// Usado pela tela /auth para decidir o destino de quem já está logado
+// (revenda vai direto aos créditos, sem passar pelo dashboard).
+export const myRoleFn = createServerFn({ method: "GET" }).handler(async () => {
+  const { getCurrentUserRole } = await import("./server");
+  return { role: await getCurrentUserRole() };
 });
 
 // Hidratação: devolve a sessão do cookie para o client em memória

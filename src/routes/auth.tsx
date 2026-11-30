@@ -25,7 +25,7 @@ import {
   registerClientSessionStart,
 } from "@/integrations/supabase/client";
 import { expiryMessage } from "@/integrations/supabase/session-limits";
-import { signInFn } from "@/integrations/supabase/auth-session.functions";
+import { signInFn, myRoleFn } from "@/integrations/supabase/auth-session.functions";
 import { mfaVerifyFn } from "@/integrations/supabase/mfa.functions";
 import { LOGIN_RATE_LIMIT_MESSAGE } from "@/integrations/supabase/login-rate-limit";
 import { TurnstileWidget, isTurnstileEnabled } from "@/components/turnstile-widget";
@@ -76,6 +76,7 @@ function AuthPage() {
   const requestResetFn = useServerFn(requestPasswordReset);
   const signupResellerServerFn = useServerFn(signupResellerFn);
   const signInServerFn = useServerFn(signInFn);
+  const myRoleServerFn = useServerFn(myRoleFn);
   const mfaVerifyServerFn = useServerFn(mfaVerifyFn);
   const [ready, setReady] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -149,14 +150,16 @@ function AuthPage() {
     });
     // Hidrata o client em memória a partir do cookie httpOnly antes de
     // decidir o redirect — sem isso, um reload em /auth com cookie válido
-    // não redirecionaria ao dashboard.
-    void ensureClientSession().then(() => {
-      supabase.auth.getSession().then(({ data }) => {
-        if (data.session && !recoveryLink) navigate({ to: "/dashboard", replace: true });
-      });
+    // não redirecionaria ao dashboard. Revendedor já logado vai direto
+    // aos créditos (mesmo destino do login); os demais, ao dashboard.
+    void ensureClientSession().then(async () => {
+      const { data } = await supabase.auth.getSession();
+      if (!data.session || recoveryLink) return;
+      const { role } = await myRoleServerFn().catch(() => ({ role: null }));
+      navigate({ to: role === "revenda" ? "/creditos" : "/dashboard", replace: true });
     });
     return () => sub.subscription.unsubscribe();
-  }, [navigate]);
+  }, [navigate, myRoleServerFn]);
 
   async function handleSignIn(e: React.FormEvent) {
     e.preventDefault();
@@ -190,7 +193,9 @@ function AuthPage() {
         registerClientSessionStart(result.sessionStartedAt);
         setLoading(false);
         setLoginError(null);
-        navigate({ to: "/dashboard", replace: true });
+        // Revendedor (só revenda, nunca ADM) cai direto nos créditos —
+        // é onde estão saldo, validade, PIX e kits. Os demais, no dashboard.
+        navigate({ to: result.role === "revenda" ? "/creditos" : "/dashboard", replace: true });
         return;
       }
       setMfaCode("");
@@ -403,7 +408,7 @@ function AuthPage() {
           registerClientSessionStart(result.sessionStartedAt);
           setLoading(false);
           toast.success("Senha atualizada! Bem-vindo de volta.");
-          navigate({ to: "/dashboard", replace: true });
+          navigate({ to: result.role === "revenda" ? "/creditos" : "/dashboard", replace: true });
           return;
         }
         // ADM com 2FA: segue para a etapa do código (ou do cadastro).

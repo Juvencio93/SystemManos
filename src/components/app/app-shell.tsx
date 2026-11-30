@@ -78,7 +78,7 @@ const NAV: NavItem[] = [
   { to: "/eventos", label: "Eventos", icon: CalendarDays, roles: ["adm"], group: "Operação" },
   { to: "/pre-venda", label: "Pré-venda", icon: ClipboardList, roles: ["adm"], group: "Comercial" },
   { to: "/assinatura", label: "Minha Assinatura", icon: ReceiptText, roles: ["matriz"], group: "Comercial" },
-  { to: "/portais", label: "Portais & QR", icon: QrCode, roles: ["adm", "revenda"], group: "Marketing" },
+  { to: "/portais", label: "Portais & QR", icon: QrCode, roles: ["adm"], group: "Marketing" },
   { to: "/campanhas", label: "Campanhas", icon: Megaphone, roles: ["adm", "matriz", "filial", "revenda"], group: "Marketing" },
   {
     to: "/whatsapp",
@@ -91,10 +91,10 @@ const NAV: NavItem[] = [
     to: "/relatorios",
     label: "Relatórios",
     icon: FileBarChart,
-    roles: ["adm", "matriz", "filial", "revenda"],
+    roles: ["adm", "matriz", "filial"],
     group: "Operação",
   },
-  { to: "/visitantes", label: "CRM", icon: Users, roles: ["adm", "matriz", "filial", "revenda"], group: "Comercial" },
+  { to: "/visitantes", label: "CRM", icon: Users, roles: ["adm", "matriz", "filial"], group: "Comercial" },
   {
     to: "/revendas",
     label: "Revendas",
