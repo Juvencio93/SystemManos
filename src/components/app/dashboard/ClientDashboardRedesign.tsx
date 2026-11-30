@@ -45,7 +45,7 @@ import { DeltaChip } from "@/routes/_authenticated/dashboard";
 
 const v = (n?: number, loading?: boolean) => (loading ? "…" : String(n ?? 0));
 
-function HeroCards({ data, isLoading }: { data: Insights | undefined; isLoading: boolean }) {
+function HeroCards({ data, isLoading, monochrome = false }: { data: Insights | undefined; isLoading: boolean; monochrome?: boolean }) {
   const fetchAgoroDevices = useServerFn(getConectadosAgoraDevices);
   const { data: agoraDevices } = useQuery({
     queryKey: ["conectados-agora-devices"],
@@ -64,7 +64,7 @@ function HeroCards({ data, isLoading }: { data: Insights | undefined; isLoading:
     <div className="mb-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4 sm:mb-8">
       {/* Acessos hoje — tema CIANO */}
       <Card
-        className="relative overflow-hidden border-cyan-400/40 bg-gradient-to-br from-cyan-400/[0.10] via-transparent to-transparent shadow-[0_0_24px_rgba(0,192,240,0.08)] transition-all duration-300 hover:-translate-y-1 hover:border-cyan-400/70 hover:shadow-[0_8px_32px_rgba(0,192,240,0.25)]"
+        className={monochrome ? "relative overflow-hidden border-white/[.08] bg-[#141619] transition-colors duration-200 hover:border-white/20" : "relative overflow-hidden border-cyan-400/40 bg-gradient-to-br from-cyan-400/[0.10] via-transparent to-transparent shadow-[0_0_24px_rgba(0,192,240,0.08)] transition-all duration-300 hover:-translate-y-1 hover:border-cyan-400/70 hover:shadow-[0_8px_32px_rgba(0,192,240,0.25)]"}
       >
         {/* sparkline decorativa de fundo */}
         <svg
@@ -74,14 +74,14 @@ function HeroCards({ data, isLoading }: { data: Insights | undefined; isLoading:
         >
           <path
             d="M2 40 C 20 38, 30 20, 45 22 S 70 35, 85 15 S 110 10, 118 8"
-            stroke="#00C0F0"
+            stroke={monochrome ? "#525F6B" : "#00C0F0"}
             strokeWidth="2"
             strokeLinecap="round"
           />
         </svg>
         <CardHeader className="relative pb-2">
           <CardTitle className="flex items-center gap-2 text-[13px] font-semibold text-muted-foreground">
-            <TrendingUp className="size-4 text-cyan-400" /> Acessos hoje
+            <TrendingUp className={monochrome ? "size-4 text-slate-300" : "size-4 text-cyan-400"} /> Acessos hoje
           </CardTitle>
         </CardHeader>
         <CardContent className="relative">
@@ -105,26 +105,28 @@ function HeroCards({ data, isLoading }: { data: Insights | undefined; isLoading:
 
       {/* Conectados agora — tema VERDE */}
       <Card
-        className="relative overflow-hidden border-emerald-400/40 bg-gradient-to-br from-emerald-400/[0.10] via-transparent to-transparent shadow-[0_0_24px_rgba(34,197,94,0.08)] transition-all duration-300 hover:-translate-y-1 hover:border-emerald-400/70 hover:shadow-[0_8px_32px_rgba(34,197,94,0.25)]"
+        className={monochrome ? "relative overflow-hidden border-white/[.08] bg-[#141619] transition-colors duration-200 hover:border-white/20" : "relative overflow-hidden border-emerald-400/40 bg-gradient-to-br from-emerald-400/[0.10] via-transparent to-transparent shadow-[0_0_24px_rgba(34,197,94,0.08)] transition-all duration-300 hover:-translate-y-1 hover:border-emerald-400/70 hover:shadow-[0_8px_32px_rgba(34,197,94,0.25)]"}
       >
-        {/* círculos decorativos de fundo */}
-        <div className="pointer-events-none absolute -right-6 top-1/2 -translate-y-1/2 opacity-30">
-          <div className="size-28 rounded-full border-[10px] border-emerald-400/30" />
-          <div className="absolute inset-0 flex items-center justify-center">
-            <div className="size-10 rounded-full bg-emerald-400/40 blur-[2px]" />
+        {/* círculos decorativos de fundo — fora no modo monocromático */}
+        {monochrome ? null : (
+          <div className="pointer-events-none absolute -right-6 top-1/2 -translate-y-1/2 opacity-30">
+            <div className="size-28 rounded-full border-[10px] border-emerald-400/30" />
+            <div className="absolute inset-0 flex items-center justify-center">
+              <div className="size-10 rounded-full bg-emerald-400/40 blur-[2px]" />
+            </div>
           </div>
-        </div>
+        )}
         <CardHeader className="relative pb-2">
           <CardTitle className="flex items-center gap-2 text-[13px] font-semibold text-muted-foreground">
-            <Wifi className="size-4 text-emerald-400" /> Conectados agora
+            <Wifi className={monochrome ? "size-4 text-slate-300" : "size-4 text-emerald-400"} /> Conectados agora
           </CardTitle>
         </CardHeader>
         <CardContent className="relative">
           <p className="flex items-center gap-2 font-display text-3xl font-black tracking-tighter sm:text-4xl">
             {v(data?.conectadosAgora, isLoading)}
             <span className="relative flex size-2.5">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
-              <span className="relative inline-flex size-2.5 rounded-full bg-emerald-400" />
+              <span className={`absolute inline-flex h-full w-full animate-ping rounded-full ${monochrome ? "bg-cyan-400" : "bg-emerald-400"} opacity-60`} />
+              <span className={`relative inline-flex size-2.5 rounded-full ${monochrome ? "bg-cyan-400" : "bg-emerald-400"}`} />
             </span>
           </p>
           <div className="mt-3 space-y-1 text-xs font-medium text-muted-foreground">
@@ -149,22 +151,24 @@ function HeroCards({ data, isLoading }: { data: Insights | undefined; isLoading:
 
       {/* Sua base de clientes — tema ROXO */}
       <Card
-        className="relative overflow-hidden border-purple-400/40 bg-gradient-to-br from-purple-500/[0.14] via-purple-500/[0.05] to-transparent shadow-[0_0_24px_rgba(168,85,247,0.10)] transition-all duration-300 hover:-translate-y-1 hover:border-purple-400/70 hover:shadow-[0_8px_32px_rgba(168,85,247,0.25)]"
+        className={monochrome ? "relative overflow-hidden border-white/[.08] bg-[#141619] transition-colors duration-200 hover:border-white/20" : "relative overflow-hidden border-purple-400/40 bg-gradient-to-br from-purple-500/[0.14] via-purple-500/[0.05] to-transparent shadow-[0_0_24px_rgba(168,85,247,0.10)] transition-all duration-300 hover:-translate-y-1 hover:border-purple-400/70 hover:shadow-[0_8px_32px_rgba(168,85,247,0.25)]"}
       >
-        {/* ícone de pessoas com seta de fundo */}
-        <div className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 opacity-25">
-          <Users className="size-16 text-purple-400" />
-        </div>
+        {/* ícone de pessoas com seta de fundo — fora no modo monocromático */}
+        {monochrome ? null : (
+          <div className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 opacity-25">
+            <Users className="size-16 text-purple-400" />
+          </div>
+        )}
         <CardHeader className="relative flex flex-row items-center justify-between pb-2">
           <CardTitle className="flex items-center gap-2 text-[13px] font-semibold text-muted-foreground">
-            <Users className="size-4 text-purple-400" /> Sua base de clientes
+            <Users className={monochrome ? "size-4 text-slate-300" : "size-4 text-purple-400"} /> Sua base de clientes
           </CardTitle>
-          <span className="rounded-full bg-purple-400/15 px-2 py-0.5 text-[10px] font-semibold text-purple-300">
+          <span className={monochrome ? "rounded border border-white/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.08em] text-slate-400" : "rounded-full bg-purple-400/15 px-2 py-0.5 text-[10px] font-semibold text-purple-300"}>
             Seu ativo
           </span>
         </CardHeader>
         <CardContent className="relative">
-          <p className="font-display text-4xl font-black tracking-tighter text-purple-300 sm:text-5xl">
+          <p className={monochrome ? "font-display text-4xl font-black tracking-tighter sm:text-5xl" : "font-display text-4xl font-black tracking-tighter text-purple-300 sm:text-5xl"}>
             {v(data?.leadsEmpresa, isLoading)}
           </p>
           <p className="mt-3 text-xs font-medium leading-relaxed text-muted-foreground">
@@ -178,7 +182,7 @@ function HeroCards({ data, isLoading }: { data: Insights | undefined; isLoading:
           </p>
           <Link
             to="/visitantes"
-            className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-purple-300 hover:underline"
+            className={monochrome ? "mt-2 inline-flex items-center gap-1 text-xs font-medium text-slate-200 hover:text-white" : "mt-2 inline-flex items-center gap-1 text-xs font-semibold text-purple-300 hover:underline"}
           >
             Ver minha base <ArrowRight className="size-3" />
           </Link>
@@ -187,11 +191,11 @@ function HeroCards({ data, isLoading }: { data: Insights | undefined; isLoading:
 
       {/* Horário de pico — tema LARANJA */}
       <Card
-        className="relative overflow-hidden border-amber-400/40 bg-gradient-to-br from-amber-400/[0.10] via-transparent to-transparent shadow-[0_0_24px_rgba(245,158,11,0.08)] transition-all duration-300 hover:-translate-y-1 hover:border-amber-400/70 hover:shadow-[0_8px_32px_rgba(245,158,11,0.25)]"
+        className={monochrome ? "relative overflow-hidden border-white/[.08] bg-[#141619] transition-colors duration-200 hover:border-white/20" : "relative overflow-hidden border-amber-400/40 bg-gradient-to-br from-amber-400/[0.10] via-transparent to-transparent shadow-[0_0_24px_rgba(245,158,11,0.08)] transition-all duration-300 hover:-translate-y-1 hover:border-amber-400/70 hover:shadow-[0_8px_32px_rgba(245,158,11,0.25)]"}
       >
         <CardHeader className="relative flex flex-row items-center justify-between pb-2">
           <CardTitle className="flex items-center gap-2 text-[13px] font-semibold text-muted-foreground">
-            <Clock className="size-4 text-amber-400" /> Horário de pico
+            <Clock className={monochrome ? "size-4 text-slate-300" : "size-4 text-amber-400"} /> Horário de pico
           </CardTitle>
         </CardHeader>
         <CardContent className="relative">
@@ -211,14 +215,14 @@ function HeroCards({ data, isLoading }: { data: Insights | undefined; isLoading:
               {[35, 50, 65, 80, 100].map((h, i) => (
                 <div
                   key={i}
-                  className="w-2.5 rounded-sm bg-gradient-to-t from-amber-500/50 to-amber-400"
+                  className={monochrome ? "w-2.5 rounded-sm bg-white/20" : "w-2.5 rounded-sm bg-gradient-to-t from-amber-500/50 to-amber-400"}
                   style={{ height: `${h}%` }}
                 />
               ))}
             </div>
           </div>
           <div className="mt-3">
-            <span className="inline-flex items-center gap-1 rounded-full bg-amber-400/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
+            <span className={monochrome ? "inline-flex items-center gap-1 rounded-full border border-white/10 px-2 py-0.5 text-[10px] font-medium text-slate-300" : "inline-flex items-center gap-1 rounded-full bg-amber-400/10 px-2 py-0.5 text-[10px] font-semibold text-amber-300"}>
               <TrendingUp className="size-3" /> +45% vs. média do dia
             </span>
           </div>
@@ -237,7 +241,13 @@ type DeviceRow = { sistema: "iOS" | "Android" | "Computador"; modelo: string; to
  * Gráfico "Movimento dos últimos 14 dias" — barras + linha de tendência (cyan)
  * e linha da semana anterior (roxa, com lag de 7 dias).
  */
-export function MovimentoChartNovo({ data }: { data: Insights | undefined }) {
+export function MovimentoChartNovo({
+  data,
+  monochrome = false,
+}: {
+  data: Insights | undefined;
+  monochrome?: boolean;
+}) {
   const chart = data?.chart ?? [];
   const chartData = useMemo(() => {
     const base = chart.map((c, i) => ({
@@ -334,7 +344,7 @@ export function MovimentoChartNovo({ data }: { data: Insights | undefined }) {
             <Line
               type="monotone"
               dataKey="semanaAnterior"
-              stroke="#a78bfa"
+              stroke={monochrome ? "#7A8794" : "#a78bfa"}
               strokeWidth={2}
               dot={false}
               connectNulls
@@ -343,7 +353,7 @@ export function MovimentoChartNovo({ data }: { data: Insights | undefined }) {
             <Line
               type="monotone"
               dataKey="media7"
-              stroke="#f59e0b"
+              stroke={monochrome ? "#525F6B" : "#f59e0b"}
               strokeWidth={1.5}
               strokeDasharray="6 4"
               dot={false}
@@ -698,17 +708,19 @@ function CalorMomentoPanel() {
 export function ClientDashboardRedesign({
   data,
   isLoading,
+  monochrome = false,
 }: {
   data: Insights | undefined;
   isLoading: boolean;
+  monochrome?: boolean;
 }) {
   return (
     <div>
-      <HeroCards data={data} isLoading={isLoading} />
+      <HeroCards data={data} isLoading={isLoading} monochrome={monochrome} />
 
       {/* Movimento 14 dias — full width */}
       <div className="mb-8">
-        <MovimentoChartNovo data={data} />
+        <MovimentoChartNovo data={data} monochrome={monochrome} />
       </div>
 
       {/* Linha inferior: Dispositivos | Calor do Momento | Rede em resumo */}

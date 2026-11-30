@@ -30,8 +30,12 @@ describe("landing sem preços públicos", () => {
     expect(landing).toContain("Profissional");
   });
 
-  it("o herói e o CTA de parceiros continuam intactos", () => {
-    expect(landing).toContain("Testar grátis por 14 dias");
+  // O CTA do herói virou "Solicitar Proposta" (redesign da landing, 29/11):
+  // a proposta é o único caminho de fechamento na página pública — o
+  // "Testar grátis por 14 dias" antigo saiu junto com o botão.
+  it("o herói usa o CTA de proposta e o CTA de parceiros continua intacto", () => {
+    expect(landing).toContain("Solicitar Proposta");
+    expect(landing).toContain("Ver portal real");
     expect(landing).toContain("Quero ser Parceiro / Revendedor");
   });
 });
