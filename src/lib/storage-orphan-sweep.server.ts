@@ -28,6 +28,16 @@ type AdminDb = typeof supabaseAdmin;
  *     apagado (nem em modo live): sem a lista completa não dá para
  *     saber o que é órfão. Se a listagem de um bucket falhar no meio,
  *     aquele bucket é pulado (nunca apagado parcialmente).
+ *     EXCEÇÃO (30/11/2026): as tabelas `banner_describe_attachments` e
+ *     `image_generations` vêm da migration
+ *     `20261027020000_banner_describe_images.sql`, que nunca foi
+ *     aplicada no banco — a 1ª varredura (29/11) abortou porque o
+ *     PostgREST não achou a primeira delas. Enquanto a tabela não
+ *     existir, a fonte é tratada como ZERO referências (e o fato é
+ *     logado): os anexos do banner-describe ficam sem registro e
+ *     aparecem como órfãos, que é o comportamento correto — sem
+ *     registro, nada prova que o arquivo está em uso. Qualquer outro
+ *     erro de coleta continua abortando tudo, como antes.
  *  5. BUCKET `logos` SÓ COM CHAVE EXPLÍCITA (Frente 10). Origem
  *     identificada nas migrations: o `logos` era o bucket de logos
  *     ORIGINAL (ago/2026 — pastas `plataforma/`, `empresas/<uuid>/`,
@@ -190,6 +200,36 @@ async function fetchAllRows(
   return rows;
 }
 
+/**
+ * Lê uma fonte de referências OPCIONAL: se a tabela ainda não existe no
+ * banco (migration nunca aplicada — PostgREST devolve "Could not find
+ * the table ... in the schema cache"), trata como zero referências e
+ * loga, em vez de abortar a varredura inteira. Qualquer outro erro
+ * continua lançando, para a regra 4 seguir valendo para o resto.
+ */
+async function fetchOptionalRows(
+  db: AdminDb,
+  table: string,
+  columns: string,
+): Promise<Array<Record<string, unknown>>> {
+  try {
+    return await fetchAllRows(db, table, columns);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (
+      message.includes("Could not find the table") ||
+      message.includes("does not exist")
+    ) {
+      console.warn(
+        "[StorageOrphanSweep] tabela de referências ausente, tratando como zero referências",
+        { table },
+      );
+      return [];
+    }
+    throw error;
+  }
+}
+
 function asString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
@@ -247,8 +287,11 @@ async function collectReferences(
     add("campaign-assets", asString(row["logo_path"]));
     add("campaign-assets", asString(row["banner_path"]));
   }
-  // campaign-assets — anexos do banner-describe.
-  for (const row of await fetchAllRows(
+  // campaign-assets — anexos do banner-describe. Tabela opcional:
+  // a migration 20261027020000 nunca foi aplicada no banco, então
+  // enquanto ela não existir a fonte vale zero referências (ver
+  // fetchOptionalRows) e os anexos aparecem como órfãos.
+  for (const row of await fetchOptionalRows(
     db,
     "banner_describe_attachments",
     "storage_path",
@@ -256,7 +299,9 @@ async function collectReferences(
     add("campaign-assets", asString(row["storage_path"]));
   }
   // campaign-assets — gerações de imagem (hoje sempre null; defensivo).
-  for (const row of await fetchAllRows(db, "image_generations", "image_url")) {
+  // Tabela opcional pelo mesmo motivo da anterior (migration
+  // 20261027020000 nunca aplicada): sem ela, zero referências.
+  for (const row of await fetchOptionalRows(db, "image_generations", "image_url")) {
     add("campaign-assets", asString(row["image_url"]));
   }
   // brand-assets — logos da plataforma.
