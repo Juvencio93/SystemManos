@@ -68,6 +68,7 @@ import { Route as ApiPublicHotspotEntryRouteImport } from './routes/api/public/h
 import { Route as ApiPublicMarketingCrmSummaryRouteImport } from './routes/api/public/marketing-crm-summary'
 import { Route as ApiPublicOperationalJobRouteImport } from './routes/api/public/operational-job'
 import { Route as ApiPublicPagbankWebhookV1RouteImport } from './routes/api/public/pagbank-webhook-v1'
+import { Route as ApiPublicResellerBillingRenewalRouteImport } from './routes/api/public/reseller-billing-renewal'
 import { Route as ApiPublicStorageOrphanSweepRouteImport } from './routes/api/public/storage-orphan-sweep'
 import { Route as ApiPublicTelegramOperationalWebhookRouteImport } from './routes/api/public/telegram-operational-webhook'
 import { Route as ApiPublicWhatsappWebhookRouteImport } from './routes/api/public/whatsapp-webhook'
@@ -395,6 +396,12 @@ const ApiPublicPagbankWebhookV1Route =
     path: '/api/public/pagbank-webhook-v1',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiPublicResellerBillingRenewalRoute =
+  ApiPublicResellerBillingRenewalRouteImport.update({
+    id: '/api/public/reseller-billing-renewal',
+    path: '/api/public/reseller-billing-renewal',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicStorageOrphanSweepRoute =
   ApiPublicStorageOrphanSweepRouteImport.update({
     id: '/api/public/storage-orphan-sweep',
@@ -482,6 +489,7 @@ export interface FileRoutesByFullPath {
   '/api/public/marketing-crm-summary': typeof ApiPublicMarketingCrmSummaryRoute
   '/api/public/operational-job': typeof ApiPublicOperationalJobRoute
   '/api/public/pagbank-webhook-v1': typeof ApiPublicPagbankWebhookV1Route
+  '/api/public/reseller-billing-renewal': typeof ApiPublicResellerBillingRenewalRoute
   '/api/public/storage-orphan-sweep': typeof ApiPublicStorageOrphanSweepRoute
   '/api/public/telegram-operational-webhook': typeof ApiPublicTelegramOperationalWebhookRoute
   '/api/public/whatsapp-webhook': typeof ApiPublicWhatsappWebhookRoute
@@ -546,6 +554,7 @@ export interface FileRoutesByTo {
   '/api/public/marketing-crm-summary': typeof ApiPublicMarketingCrmSummaryRoute
   '/api/public/operational-job': typeof ApiPublicOperationalJobRoute
   '/api/public/pagbank-webhook-v1': typeof ApiPublicPagbankWebhookV1Route
+  '/api/public/reseller-billing-renewal': typeof ApiPublicResellerBillingRenewalRoute
   '/api/public/storage-orphan-sweep': typeof ApiPublicStorageOrphanSweepRoute
   '/api/public/telegram-operational-webhook': typeof ApiPublicTelegramOperationalWebhookRoute
   '/api/public/whatsapp-webhook': typeof ApiPublicWhatsappWebhookRoute
@@ -613,6 +622,7 @@ export interface FileRoutesById {
   '/api/public/marketing-crm-summary': typeof ApiPublicMarketingCrmSummaryRoute
   '/api/public/operational-job': typeof ApiPublicOperationalJobRoute
   '/api/public/pagbank-webhook-v1': typeof ApiPublicPagbankWebhookV1Route
+  '/api/public/reseller-billing-renewal': typeof ApiPublicResellerBillingRenewalRoute
   '/api/public/storage-orphan-sweep': typeof ApiPublicStorageOrphanSweepRoute
   '/api/public/telegram-operational-webhook': typeof ApiPublicTelegramOperationalWebhookRoute
   '/api/public/whatsapp-webhook': typeof ApiPublicWhatsappWebhookRoute
@@ -680,6 +690,7 @@ export interface FileRouteTypes {
     | '/api/public/marketing-crm-summary'
     | '/api/public/operational-job'
     | '/api/public/pagbank-webhook-v1'
+    | '/api/public/reseller-billing-renewal'
     | '/api/public/storage-orphan-sweep'
     | '/api/public/telegram-operational-webhook'
     | '/api/public/whatsapp-webhook'
@@ -744,6 +755,7 @@ export interface FileRouteTypes {
     | '/api/public/marketing-crm-summary'
     | '/api/public/operational-job'
     | '/api/public/pagbank-webhook-v1'
+    | '/api/public/reseller-billing-renewal'
     | '/api/public/storage-orphan-sweep'
     | '/api/public/telegram-operational-webhook'
     | '/api/public/whatsapp-webhook'
@@ -810,6 +822,7 @@ export interface FileRouteTypes {
     | '/api/public/marketing-crm-summary'
     | '/api/public/operational-job'
     | '/api/public/pagbank-webhook-v1'
+    | '/api/public/reseller-billing-renewal'
     | '/api/public/storage-orphan-sweep'
     | '/api/public/telegram-operational-webhook'
     | '/api/public/whatsapp-webhook'
@@ -850,6 +863,7 @@ export interface RootRouteChildren {
   ApiPublicMarketingCrmSummaryRoute: typeof ApiPublicMarketingCrmSummaryRoute
   ApiPublicOperationalJobRoute: typeof ApiPublicOperationalJobRoute
   ApiPublicPagbankWebhookV1Route: typeof ApiPublicPagbankWebhookV1Route
+  ApiPublicResellerBillingRenewalRoute: typeof ApiPublicResellerBillingRenewalRoute
   ApiPublicStorageOrphanSweepRoute: typeof ApiPublicStorageOrphanSweepRoute
   ApiPublicTelegramOperationalWebhookRoute: typeof ApiPublicTelegramOperationalWebhookRoute
   ApiPublicWhatsappWebhookRoute: typeof ApiPublicWhatsappWebhookRoute
@@ -1271,6 +1285,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicPagbankWebhookV1RouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/reseller-billing-renewal': {
+      id: '/api/public/reseller-billing-renewal'
+      path: '/api/public/reseller-billing-renewal'
+      fullPath: '/api/public/reseller-billing-renewal'
+      preLoaderRoute: typeof ApiPublicResellerBillingRenewalRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/storage-orphan-sweep': {
       id: '/api/public/storage-orphan-sweep'
       path: '/api/public/storage-orphan-sweep'
@@ -1425,6 +1446,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPublicMarketingCrmSummaryRoute: ApiPublicMarketingCrmSummaryRoute,
   ApiPublicOperationalJobRoute: ApiPublicOperationalJobRoute,
   ApiPublicPagbankWebhookV1Route: ApiPublicPagbankWebhookV1Route,
+  ApiPublicResellerBillingRenewalRoute: ApiPublicResellerBillingRenewalRoute,
   ApiPublicStorageOrphanSweepRoute: ApiPublicStorageOrphanSweepRoute,
   ApiPublicTelegramOperationalWebhookRoute:
     ApiPublicTelegramOperationalWebhookRoute,

@@ -231,12 +231,36 @@ export function AppShell({ children }: { children: ReactNode }) {
   const pendingAccess = !accessLoading && Boolean(access) && role === null;
   // Marca do cabeçalho: Matriz/Filial com logo cadastrado veem a
   // PRÓPRIA marca (white-label leve — o painel vira "o sistema dele");
-  // ADM/revenda e quem não tem logo seguem com a Manos Tech. O rodapé
+  // o REVENDEDOR vê a própria marca no painel dele (nome e/ou logo);
+  // ADM e quem não tem logo seguem com a Manos Tech. O rodapé
   // "Powered by Manos Tech" (sidebar) não muda.
-  const clienteBrand = (role === "matriz" || role === "filial") && Boolean(access?.logoUrl);
-  const brandName = clienteBrand ? (access?.companyName ?? "Manos Tech") : "Manos Tech";
-  const brandLogo = clienteBrand ? (access?.logoUrl as string) : defaultLogo;
-  const brandImgClass = clienteBrand ? "rounded-md bg-white p-0.5" : "";
+  const resellerBrand =
+    role === "revenda" && Boolean(access?.resellerBrandName || access?.resellerBrandLogoUrl);
+  const clienteBrand =
+    ((role === "matriz" || role === "filial") && Boolean(access?.logoUrl)) || resellerBrand;
+  const brandName = resellerBrand
+    ? (access?.resellerBrandName ?? access?.resellerName ?? "Manos Tech")
+    : clienteBrand
+      ? (access?.companyName ?? "Manos Tech")
+      : "Manos Tech";
+  const brandLogo = resellerBrand
+    ? (access?.resellerBrandLogoUrl ?? defaultLogo)
+    : clienteBrand
+      ? (access?.logoUrl as string)
+      : defaultLogo;
+  const hasCustomLogo = Boolean(
+    (resellerBrand && access?.resellerBrandLogoUrl) ||
+      ((role === "matriz" || role === "filial") && access?.logoUrl),
+  );
+  const brandImgClass = hasCustomLogo ? "rounded-md bg-white p-0.5" : "";
+  const sidebarLogoSrc = hasCustomLogo ? brandLogo : sidebarLogo;
+  const sidebarLogoClass = hasCustomLogo ? "bg-white p-1" : "";
+  // "Operado por [marca]" — ponto secundário, só no painel do cliente
+  // (a logo do cliente continua no topo, com precedência).
+  const operatedBy =
+    (role === "matriz" || role === "filial") && access?.resellerBrandName
+      ? access.resellerBrandName
+      : null;
 
   async function handleSignOut() {
     await queryClient.cancelQueries();
@@ -277,15 +301,20 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="flex w-72 flex-col h-full">
           <div className="flex h-16 shrink-0 items-center gap-2 px-3">
             <img
-              src={clienteBrand ? (access?.logoUrl as string) : sidebarLogo}
+              src={sidebarLogoSrc}
               alt={`Logo ${brandName}`}
-              className={`size-11 shrink-0 rounded-full object-contain ${clienteBrand ? "bg-white p-1" : ""}`}
+              className={`size-11 shrink-0 rounded-full object-contain ${sidebarLogoClass}`}
             />
             <span className="rail-label min-w-0 font-display text-sm font-semibold leading-tight">
               <span className="block truncate">{brandName}</span>
               <span className="block text-[10px] font-normal uppercase leading-snug tracking-[0.14em] text-muted-foreground">
                 {clienteBrand ? "Painel da sua empresa" : "Plataforma de Marketing Inteligente"}
               </span>
+              {operatedBy ? (
+                <span className="block truncate text-[10px] font-normal leading-snug text-muted-foreground">
+                  Operado por {operatedBy}
+                </span>
+              ) : null}
             </span>
           </div>
           <nav
@@ -328,15 +357,20 @@ export function AppShell({ children }: { children: ReactNode }) {
               <SheetTitle className="sr-only">Menu do painel</SheetTitle>
               <div className="flex shrink-0 items-center gap-2 px-4 pb-4 pt-[calc(env(safe-area-inset-top)+1rem)] pr-12">
                 <img
-                  src={clienteBrand ? (access?.logoUrl as string) : sidebarLogo}
+                  src={sidebarLogoSrc}
                   alt={`Logo ${brandName}`}
-                  className={`size-11 shrink-0 rounded-full object-contain ${clienteBrand ? "bg-white p-1" : ""}`}
+                  className={`size-11 shrink-0 rounded-full object-contain ${sidebarLogoClass}`}
                 />
                 <span className="font-display text-sm font-semibold leading-tight">
                   {brandName}
                   <span className="block text-[10px] font-normal uppercase tracking-[0.2em] text-muted-foreground">
                     {clienteBrand ? "Painel da sua empresa" : "Plataforma de Marketing Inteligente"}
                   </span>
+                  {operatedBy ? (
+                    <span className="block truncate text-[10px] font-normal leading-snug text-muted-foreground">
+                      Operado por {operatedBy}
+                    </span>
+                  ) : null}
                 </span>
               </div>
 

@@ -10,6 +10,10 @@
     {
       "path": "/api/public/storage-orphan-sweep",
       "schedule": "0 7 * * 0"
+    },
+    {
+      "path": "/api/public/reseller-billing-renewal",
+      "schedule": "30 6 * * *"
     }
   ],
   "headers": [

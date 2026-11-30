@@ -675,6 +675,7 @@ export type Database = {
           asaas_customer_id: string | null
           billing_blocked: boolean
           billing_blocked_at: string | null
+          billing_status: string
           blocked: boolean
           business_description: string | null
           business_segment: string | null
@@ -684,8 +685,11 @@ export type Database = {
           contact_email: string | null
           contact_phone: string | null
           created_at: string
+          current_cycle: number
+          current_period_end: string | null
           document: string | null
           due_day: number | null
+          grace_period_end: string | null
           id: string
           legal_name: string | null
           logo_url: string | null
@@ -722,6 +726,7 @@ export type Database = {
           asaas_customer_id?: string | null
           billing_blocked?: boolean
           billing_blocked_at?: string | null
+          billing_status?: string
           blocked?: boolean
           business_description?: string | null
           business_segment?: string | null
@@ -731,8 +736,11 @@ export type Database = {
           contact_email?: string | null
           contact_phone?: string | null
           created_at?: string
+          current_cycle?: number
+          current_period_end?: string | null
           document?: string | null
           due_day?: number | null
+          grace_period_end?: string | null
           id?: string
           legal_name?: string | null
           logo_url?: string | null
@@ -769,6 +777,7 @@ export type Database = {
           asaas_customer_id?: string | null
           billing_blocked?: boolean
           billing_blocked_at?: string | null
+          billing_status?: string
           blocked?: boolean
           business_description?: string | null
           business_segment?: string | null
@@ -778,8 +787,11 @@ export type Database = {
           contact_email?: string | null
           contact_phone?: string | null
           created_at?: string
+          current_cycle?: number
+          current_period_end?: string | null
           document?: string | null
           due_day?: number | null
+          grace_period_end?: string | null
           id?: string
           legal_name?: string | null
           logo_url?: string | null
@@ -2307,6 +2319,58 @@ export type Database = {
           },
         ]
       }
+      reseller_credit_consumptions: {
+        Row: {
+          company_id: string
+          created_at: string
+          cycle_number: number
+          debited_at: string
+          id: string
+          lot_id: string | null
+          reseller_id: string
+        }
+        Insert: {
+          company_id: string
+          created_at?: string
+          cycle_number: number
+          debited_at?: string
+          id?: string
+          lot_id?: string | null
+          reseller_id: string
+        }
+        Update: {
+          company_id?: string
+          created_at?: string
+          cycle_number?: number
+          debited_at?: string
+          id?: string
+          lot_id?: string | null
+          reseller_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "reseller_credit_consumptions_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "reseller_credit_consumptions_lot_id_fkey"
+            columns: ["lot_id"]
+            isOneToOne: false
+            referencedRelation: "reseller_credit_lots"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "reseller_credit_consumptions_reseller_id_fkey"
+            columns: ["reseller_id"]
+            isOneToOne: false
+            referencedRelation: "resellers"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       reseller_credit_lots: {
         Row: {
           created_at: string
@@ -2416,6 +2480,8 @@ export type Database = {
       resellers: {
         Row: {
           asaas_customer_id: string | null
+          brand_logo_url: string | null
+          brand_name: string | null
           contact_email: string | null
           contact_phone: string | null
           created_at: string
@@ -2429,6 +2495,8 @@ export type Database = {
         }
         Insert: {
           asaas_customer_id?: string | null
+          brand_logo_url?: string | null
+          brand_name?: string | null
           contact_email?: string | null
           contact_phone?: string | null
           created_at?: string
@@ -2442,6 +2510,8 @@ export type Database = {
         }
         Update: {
           asaas_customer_id?: string | null
+          brand_logo_url?: string | null
+          brand_name?: string | null
           contact_email?: string | null
           contact_phone?: string | null
           created_at?: string

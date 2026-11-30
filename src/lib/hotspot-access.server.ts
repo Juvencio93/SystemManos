@@ -212,6 +212,11 @@ export async function authorizeHotspotAccess(
     const pending = data.pending_checkin as PendingHotspotCheckin;
     const target = await resolvePortalTarget(admin, pending.slug);
     if (!target) throw new Error("O portal associado a esta liberação não está disponível.");
+    // Ciclo suspenso (Bloco 2): sem check-in novo — a liberação do RADIUS
+    // não vira lead nem autenticação enquanto a empresa estiver suspensa.
+    if (target.kind === "suspended") {
+      throw new Error("O Wi-Fi deste local está temporariamente suspenso.");
+    }
 
     const lead = await registerLead(admin, target, {
       fullName: pending.fullName,

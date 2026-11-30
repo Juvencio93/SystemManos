@@ -28,6 +28,25 @@ export type PortalTarget = {
   appearance: PortalAppearance;
   /** Patrocinadores existem apenas em campanhas do tipo Evento. */
   sponsors: PortalSponsorRecord[];
+  /**
+   * White-label leve (Bloco 2): nome da marca do provedor da empresa
+   * (resellers.brand_name). Null = sem marca (mostra "Manos Tech").
+   * A logo do CLIENTE continua no topo (precedência); a marca do
+   * provedor aparece só como "Fornecido por [marca]" no rodapé.
+   */
+  resellerBrandName: string | null;
+};
+
+/**
+ * Empresa com o ciclo suspenso (Bloco 2): o portal não abre o formulário
+ * de check-in — o visitante vê uma tela clara ("Wi-Fi temporariamente
+ * suspenso") em vez de erro técnico ou tela quebrada. Novos check-ins
+ * ficam bloqueados até o revendedor renovar o ciclo.
+ */
+export type PortalSuspended = {
+  kind: "suspended";
+  companyId: string;
+  companyName: string;
 };
 
 export type PortalSponsorRecord = {
@@ -119,17 +138,56 @@ export function periodDateFor(dailyResetTime: string, now = new Date()) {
 
 type AdminClient = Awaited<typeof import("@/integrations/supabase/client.server")>["supabaseAdmin"];
 
+/**
+ * Empresa suspensa por falta de pagamento do ciclo (Bloco 2)?
+ * Tolerante à migration ainda não aplicada: sem a coluna
+ * `billing_status`, a leitura falha e devolve false (nada suspenso —
+ * nenhuma empresa pode estar suspensa antes da migration existir).
+ */
+export async function isCompanyBillingSuspended(
+  admin: AdminClient,
+  companyId: string,
+): Promise<boolean> {
+  const { data, error } = await (admin as any)
+    .from("companies")
+    .select("billing_status")
+    .eq("id", companyId)
+    .maybeSingle();
+  if (error) return false;
+  return (data as { billing_status?: string | null } | null)?.billing_status === "suspended";
+}
+
+/**
+ * Nome da marca do provedor da empresa (white-label leve, Bloco 2).
+ * Null quando a empresa não tem revenda, a revenda não definiu marca ou
+ * a migration ainda não foi aplicada (coluna ausente = sem marca).
+ */
+export async function getResellerBrandNameForCompany(
+  admin: AdminClient,
+  resellerId: string | null | undefined,
+): Promise<string | null> {
+  if (!resellerId) return null;
+  const { data, error } = await (admin as any)
+    .from("resellers")
+    .select("brand_name")
+    .eq("id", resellerId)
+    .maybeSingle();
+  if (error) return null;
+  const name = (data as { brand_name?: string | null } | null)?.brand_name?.trim();
+  return name ? name : null;
+}
+
 export async function resolvePortalTarget(
   admin: AdminClient,
   slug: string,
-): Promise<PortalTarget | null> {
+): Promise<PortalTarget | PortalSuspended | null> {
   const clean = slug.trim().toLowerCase();
 
   // 1. Tentar resolver por Empresa (Matriz)
   const { data: company } = await admin
     .from("companies")
     .select(
-      "id, name, trade_name, legal_name, portal_slug, city, state, blocked, billing_blocked, status, logo_url, portal_active",
+      "id, name, trade_name, legal_name, portal_slug, city, state, blocked, billing_blocked, status, logo_url, portal_active, reseller_id",
     )
     .eq("portal_slug", clean)
     .maybeSingle();
@@ -141,6 +199,15 @@ export async function resolvePortalTarget(
     company.status === "ativa" &&
     (company as any).portal_active !== false
   ) {
+    // Ciclo suspenso (Bloco 2): sem check-in novo — o visitante vê a
+    // tela de suspensão, não o formulário.
+    if (await isCompanyBillingSuspended(admin, company.id)) {
+      return {
+        kind: "suspended",
+        companyId: company.id,
+        companyName: company.trade_name || company.name,
+      };
+    }
     // Buscar campanha ativa específica para a Matriz (branch_id IS NULL e event_id IS NULL)
     const campaign = await admin
       .from("campaigns")
@@ -185,6 +252,10 @@ export async function resolvePortalTarget(
       redirectUrl: campaignData?.redirect_url ?? null,
       appearance: campaignAppearance(campaignData),
       sponsors: [],
+      resellerBrandName: await getResellerBrandNameForCompany(
+        admin,
+        (company as { reseller_id?: string | null }).reseller_id,
+      ),
     };
   }
 
@@ -192,7 +263,7 @@ export async function resolvePortalTarget(
   const { data: branch } = await admin
     .from("branches")
     .select(
-      "id, name, trade_name, legal_name, company_id, city, state, daily_reset_time, active, logo_url, is_headquarters, companies(name, trade_name, legal_name, blocked, billing_blocked, status, logo_url)",
+      "id, name, trade_name, legal_name, company_id, city, state, daily_reset_time, active, logo_url, is_headquarters, companies(name, trade_name, legal_name, blocked, billing_blocked, status, logo_url, reseller_id)",
     )
     .eq("portal_slug", clean)
     .maybeSingle();
@@ -205,6 +276,7 @@ export async function resolvePortalTarget(
       trade_name: string;
       name: string;
       logo_url: string | null;
+      reseller_id: string | null;
     };
     if (
       !companyData ||
@@ -213,6 +285,15 @@ export async function resolvePortalTarget(
       companyData.status !== "ativa"
     )
       return null;
+
+    // Ciclo suspenso (Bloco 2): sem check-in novo.
+    if (await isCompanyBillingSuspended(admin, branch.company_id)) {
+      return {
+        kind: "suspended",
+        companyId: branch.company_id,
+        companyName: companyData.trade_name || companyData.name,
+      };
+    }
 
     const campaign = await activeCampaign(admin, { branchId: branch.id });
 
@@ -244,13 +325,14 @@ export async function resolvePortalTarget(
       redirectUrl: campaign?.redirect_url ?? null,
       appearance: campaignAppearance(campaign),
       sponsors: [],
+      resellerBrandName: await getResellerBrandNameForCompany(admin, companyData.reseller_id),
     };
   }
 
   const { data: event } = await admin
     .from("events")
     .select(
-      "id, name, company_id, location, daily_reset_time, status, companies(name, trade_name, legal_name, blocked, billing_blocked, status, logo_url)",
+      "id, name, company_id, location, daily_reset_time, status, companies(name, trade_name, legal_name, blocked, billing_blocked, status, logo_url, reseller_id)",
     )
     .eq("portal_slug", clean)
     .maybeSingle();
@@ -264,9 +346,19 @@ export async function resolvePortalTarget(
       billing_blocked: boolean;
       status: string;
       logo_url: string | null;
+      reseller_id: string | null;
     } | null;
 
     if (!company || company.blocked || company.billing_blocked || company.status !== "ativa") return null;
+
+    // Ciclo suspenso (Bloco 2): sem check-in novo.
+    if (await isCompanyBillingSuspended(admin, event.company_id)) {
+      return {
+        kind: "suspended",
+        companyId: event.company_id,
+        companyName: company.trade_name || company.name,
+      };
+    }
     const campaign = await activeCampaign(admin, { eventId: event.id });
 
     // Para eventos: Campanha -> Matriz (via branches com is_headquarters=true) -> Empresa -> Manos Tech
@@ -310,6 +402,7 @@ export async function resolvePortalTarget(
       redirectUrl: campaign?.redirect_url ?? null,
       appearance: campaignAppearance(campaign),
       sponsors: await eventSponsors(admin, campaign?.id),
+      resellerBrandName: await getResellerBrandNameForCompany(admin, company.reseller_id),
     };
   }
 

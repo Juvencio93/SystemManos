@@ -2,6 +2,10 @@ import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { Database } from "@/integrations/supabase/types";
 import { storedSecretMatches } from "@/lib/crypto.server";
+import {
+  renewDueCompaniesForReseller,
+  type BillingAdminClient,
+} from "@/lib/reseller-billing-renewal.server";
 
 function nextChargeFromCompetence(competence: string) {
   const [monthStr, yearStr] = competence.split("/");
@@ -116,7 +120,7 @@ export const Route = createFileRoute("/api/public/asaas-webhook-v2")({
           // Processar primeiro evita que o webhook tente procurar esse pagamento em company_charges.
           const { data: creditOrder, error: creditOrderError } = await supabaseAdmin
             .from("reseller_credit_orders")
-            .select("id, status")
+            .select("id, status, reseller_id")
             .eq("asaas_payment_id", payment.id)
             .maybeSingle();
 
@@ -141,6 +145,23 @@ export const Route = createFileRoute("/api/public/asaas-webhook-v2")({
                   confirmationError,
                 );
                 return new Response("Erro ao confirmar créditos.", { status: 500 });
+              }
+              // Bloco 2: a compra de créditos renova sozinha as empresas em
+              // carência ou suspensas desta revenda, em ordem de vencimento.
+              // Best-effort: sem a migration, a renovação responde
+              // available:false e o webhook segue (os créditos já entraram).
+              if (creditOrder.reseller_id) {
+                try {
+                  await renewDueCompaniesForReseller(
+                    supabaseAdmin as unknown as BillingAdminClient,
+                    creditOrder.reseller_id,
+                  );
+                } catch (renewalError) {
+                  console.error(
+                    "[asaas-webhook-v2] reseller billing renewal error:",
+                    renewalError,
+                  );
+                }
               }
             } else if (event === "PAYMENT_OVERDUE" && creditOrder.status === "pending") {
               await supabaseAdmin
