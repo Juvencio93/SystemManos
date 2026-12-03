@@ -150,7 +150,7 @@ const FAQ_ITEMS = [
   },
   {
     q: "E a privacidade dos clientes?",
-    a: "A coleta e o tratamento dos dados devem seguir as regras e finalidades informadas ao usuário, respeitando a legislação aplicável e os direitos dos titulares. O contato só é usado para promoções se o cliente marcar a caixinha de autorização. Consulte a Política de Privacidade para conhecer os detalhes.",
+    a: "Seu cliente autoriza na hora, só recebe oferta se marcar a caixinha e pode sair respondendo SAIR. Os dados ficam guardados para auditoria e você não precisa fazer nada. Os detalhes estão na Política de Privacidade.",
   },
   {
     q: "O que posso fazer com os contatos gerados?",
@@ -163,6 +163,10 @@ const FAQ_ITEMS = [
   {
     q: "Meu roteador serve?",
     a: "Talvez. Se for compatível, reaproveitamos. Se não, instalamos um nosso.",
+  },
+  {
+    q: "Quanto custa por mês?",
+    a: "Depende do tamanho do seu local. Você recebe a proposta sem compromisso e testa 14 dias grátis antes de pagar qualquer mensalidade.",
   },
   {
     q: "Quanto custa a instalação?",
@@ -234,7 +238,7 @@ const SOLUCOES: {
 }[] = [
   {
     Icon: UserPlus,
-    title: "Captura de leads",
+    title: "Contatos de clientes",
     body: "Todo visitante vira contato na sua base, automaticamente.",
     featured: true,
   },
@@ -246,8 +250,8 @@ const SOLUCOES: {
   },
   {
     Icon: Database,
-    title: "CRM",
-    body: "Organize contatos e acompanhe quem voltou ou sumiu.",
+    title: "Sua lista de clientes",
+    body: "Veja quem voltou, quem sumiu e quem é novo — sem planilha.",
   },
   {
     Icon: MessageCircle,
@@ -546,12 +550,20 @@ function SalesHomePage() {
             >
               Sou Parceiro
             </a>
+            <a
+              href={WHATSAPP_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="hidden text-sm font-semibold text-slate-300 transition hover:text-cyan-400 lg:block"
+            >
+              Falar no WhatsApp
+            </a>
             <button
               type="button"
               onClick={openPreSaleChat}
               className="hidden rounded-full bg-cyan-400 px-3.5 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-300 md:inline-flex md:items-center md:justify-center"
             >
-              Solicitar Proposta
+              Testar 14 dias grátis
             </button>
             <Link
               to="/auth"
@@ -577,16 +589,8 @@ function SalesHomePage() {
                 na sua base.
               </p>
               <p className="mt-4 max-w-2xl text-base leading-7 text-slate-300 sm:text-lg">
-                Conheça melhor quem visita seu negócio, transforme acessos em oportunidades e use
-                essas informações para{" "}
-                <strong>
-                  criar campanhas, fortalecer o relacionamento e trazer seus clientes de volta
-                </strong>
-                .
-              </p>
-              <p className="mt-8 max-w-2xl text-lg font-bold leading-7 sm:text-xl">
-                Mais do que oferecer Wi-Fi. Transforme cada acesso em uma nova oportunidade de
-                venda.
+                Para bares, padarias, lojas e eventos: você chama esse cliente de volta no
+                WhatsApp, <strong>sem comprar equipamento e sem fidelidade</strong>.
               </p>
               <div className="mt-8 flex flex-col flex-wrap gap-3 sm:flex-row">
                 <button
@@ -594,7 +598,7 @@ function SalesHomePage() {
                   onClick={openPreSaleChat}
                   className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-cyan-400 px-6 font-bold text-slate-950 transition hover:bg-cyan-400"
                 >
-                  Solicitar Proposta <ArrowRight className="size-4" />
+                  Quero testar 14 dias grátis <ArrowRight className="size-4" />
                 </button>
                 <a
                   href="#portais"
@@ -604,7 +608,7 @@ function SalesHomePage() {
                 </a>
               </div>
               <p className="mt-4 text-sm text-slate-400">
-                Sem cartão de crédito. Equipamento incluso, você não compra nada.
+                14 dias grátis · Instalação no mesmo dia · Sem cartão · Cancele quando quiser
               </p>
             </div>
           </ScrollReveal>
@@ -739,7 +743,7 @@ function SalesHomePage() {
             <DashboardDemo />
           </div>
           <p className="mt-6 text-center text-xs text-slate-400">
-            Demonstração com dados de exemplo.
+            Exemplo: um dia típico de movimento. Dados de demonstração.
           </p>
         </div>
       </section>
