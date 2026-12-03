@@ -3,6 +3,7 @@ import {
   LANDING_SEGMENTS,
   buildLandingPreSaleSummary,
   calculateLandingContacts,
+  calculateLandingScenarios,
 } from "./landing-segments";
 
 describe("calculadora de contatos da landing", () => {
@@ -37,17 +38,26 @@ describe("calculadora de contatos da landing", () => {
     ).toBe(300);
   });
 
+  it("mostra cenários conservador, provável e forte", () => {
+    expect(calculateLandingScenarios(80, 26).map((scenario) => scenario.contacts)).toEqual([
+      312, 520, 832,
+    ]);
+  });
+
   it("limita valores inválidos sem gerar número negativo", () => {
     expect(calculateLandingContacts(-10, 26, 25)).toBe(0);
     expect(calculateLandingContacts(80, 26, 140)).toBe(2080);
   });
 
-  it("leva segmento e estimativa para a pré-venda", () => {
-    expect(buildLandingPreSaleSummary(LANDING_SEGMENTS.padaria, 1050)).toContain(
-      "padaria e confeitaria",
-    );
-    expect(buildLandingPreSaleSummary(LANDING_SEGMENTS.padaria, 1050)).toContain(
-      "1.050 contatos captados por mês",
-    );
+  it("leva segmento, números e estimativa para a pré-venda", () => {
+    const summary = buildLandingPreSaleSummary(LANDING_SEGMENTS.padaria, {
+      movement: 140,
+      frequency: 30,
+      adhesion: 25,
+      estimatedContacts: 1050,
+    });
+    expect(summary).toContain("padaria e confeitaria");
+    expect(summary).toContain("140 clientes/dia");
+    expect(summary).toContain("1.050 contatos captados por mês");
   });
 });
