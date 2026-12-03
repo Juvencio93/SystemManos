@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildDescribeScenePrompt,
   DESCRIBE_GENERIC_ERROR,
   DESCRIBE_MAX_ATTACHMENTS,
   DESCRIBE_MAX_STORED_ATTACHMENTS,
@@ -7,6 +8,7 @@ import {
   describeAttachmentsToPrune,
   describeFailureLabel,
   describeQuotaStatus,
+  extractDescribeOverlayTexts,
   splitDescribePromptParts,
   todaySaoPaulo,
   todayStartSaoPauloIso,
@@ -86,7 +88,10 @@ describe("describeFailureLabel", () => {
 
   it("rotula sem corpo de erro", () => {
     expect(describeFailureLabel("missing_key")).toMatch(/GEMINI_API_KEY/);
-    expect(describeFailureLabel("http", 429)).toBe("API de imagem: HTTP 429");
+    expect(describeFailureLabel("http", 429)).toBe("Gemini: HTTP 429");
+    expect(describeFailureLabel("cloudflare_http", 429)).toBe(
+      "Cloudflare: HTTP 429",
+    );
     expect(describeFailureLabel("timeout")).toMatch(/timeout/);
   });
 });
@@ -115,5 +120,48 @@ describe("todaySaoPaulo", () => {
     expect(todayStartSaoPauloIso(new Date("2026-10-27T01:00:00Z"))).toBe(
       "2026-10-26T00:00:00-03:00",
     );
+  });
+});
+
+
+describe("extractDescribeOverlayTexts", () => {
+  it("extrai textos exatos e ordena título, preço e detalhe", () => {
+    expect(
+      extractDescribeOverlayTexts(
+        'Foto de pão de queijo com os textos "R$ 4,99", "PÃO DE QUEIJO" e "Só hoje".',
+      ),
+    ).toEqual([
+      { text: "PÃO DE QUEIJO", kind: "headline" },
+      { text: "R$ 4,99", kind: "price" },
+      { text: "Só hoje", kind: "detail" },
+    ]);
+  });
+
+  it("completa título e preço pelo fallback sem duplicar", () => {
+    expect(
+      extractDescribeOverlayTexts('Foto com o texto "Só hoje".', [
+        "Festival de cucas",
+        "R$ 14,99",
+      ]),
+    ).toEqual([
+      { text: "Festival de cucas", kind: "headline" },
+      { text: "R$ 14,99", kind: "price" },
+      { text: "Só hoje", kind: "detail" },
+    ]);
+  });
+});
+
+describe("buildDescribeScenePrompt", () => {
+  it("remove texto, preço, logo e nome da empresa da cena", () => {
+    const scene = buildDescribeScenePrompt(
+      'Fotografia de cucas douradas em uma padaria acolhedora. Mostrar "FESTIVAL DE CUCAS" e "R$ 14,99" em letras grandes. Usar a logo oficial da Padaria Central no canto.',
+      "padaria genérica",
+      "Padaria Central",
+    );
+    expect(scene).toContain("cucas douradas");
+    expect(scene).not.toContain("FESTIVAL DE CUCAS");
+    expect(scene).not.toContain("R$ 14,99");
+    expect(scene).not.toContain("Padaria Central");
+    expect(scene).toContain("Absolutely no text");
   });
 });

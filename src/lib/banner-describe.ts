@@ -21,6 +21,14 @@ export const DESCRIBE_QUOTA_EXHAUSTED_MESSAGE =
 /** Modelo de imagem: Nano Banana 2 Lite, 1K apenas. */
 export const DESCRIBE_GEMINI_MODEL = "gemini-3.1-flash-lite-image";
 
+/**
+ * Modelo da Cloudflare usado só para a cena/fundo. Ele não escreve os
+ * textos nem redesenha a logo: texto, preço e logo reais são compostos
+ * pelo sistema por cima da cena, sem erro ortográfico do modelo.
+ */
+export const DESCRIBE_CLOUDFLARE_MODEL =
+  "@cf/black-forest-labs/flux-2-klein-4b";
+
 /** Referências por geração: logo + fotos anexadas (a API aceita até 14). */
 export const DESCRIBE_MAX_ATTACHMENTS = 4;
 
@@ -105,8 +113,39 @@ export function describeAttachmentsToPrune(
  */
 export function describeFailureLabel(kind: string, status?: number | undefined): string {
   if (kind === "missing_key") return "GEMINI_API_KEY ausente na Vercel";
-  if (kind === "timeout") return "timeout na chamada de imagem";
-  if (kind === "no_image") return "API respondeu sem imagem";
+  if (kind === "missing_cloudflare_config") {
+    return "Cloudflare Workers AI não configurada na Vercel";
+  }
+  if (kind === "missing_providers") {
+    return "Gemini e Cloudflare sem configuração na Vercel";
+  }
+  if (kind === "cloudflare_timeout") return "Cloudflare: timeout na cena";
+  if (kind === "cloudflare_network") return "Cloudflare: falha de rede";
+  if (kind === "cloudflare_no_image") return "Cloudflare respondeu sem cena";
+  if (kind === "cloudflare_bad_response") return "Cloudflare: resposta inválida";
+  if (kind === "cloudflare_reference_too_large") {
+    return "Cloudflare: foto de referência acima de 511 px";
+  }
+  if (kind === "cloudflare_http") {
+    return status !== undefined
+      ? `Cloudflare: HTTP ${status}`
+      : "Cloudflare: falha na cena";
+  }
+  if (kind === "gemini_timeout" || kind === "timeout") {
+    return "Gemini: timeout na chamada de imagem";
+  }
+  if (kind === "gemini_network" || kind === "network") {
+    return "Gemini: falha de rede";
+  }
+  if (kind === "gemini_no_image" || kind === "no_image") {
+    return "Gemini respondeu sem imagem";
+  }
+  if (kind === "gemini_bad_response" || kind === "bad_response") {
+    return "Gemini: resposta inválida";
+  }
+  if (kind === "gemini_http" || kind === "http") {
+    return status !== undefined ? `Gemini: HTTP ${status}` : "Gemini: falha na imagem";
+  }
   if (kind === "validation") return "prompt reprovado pelos validadores";
   if (kind === "debit") return "falha ao registrar a geração na cota";
   if (status !== undefined) return `API de imagem: HTTP ${status}`;
@@ -151,6 +190,127 @@ export function splitDescribePromptParts(
     }
   }
   return { summary: fallbackSummary, imagePrompt: text };
+}
+
+export type DescribeOverlayKind = "headline" | "price" | "detail";
+
+export type DescribeOverlayText = {
+  text: string;
+  kind: DescribeOverlayKind;
+};
+
+function normalizeOverlayText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function overlayTextKey(text: string): string {
+  return normalizeOverlayText(text)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+}
+
+function isPriceOverlayText(text: string): boolean {
+  return /(?:R\$\s*\d|\bGR[ÁA]TIS\b)/iu.test(text);
+}
+
+/**
+ * Extrai os textos exatos que o construtor colocou entre aspas. Esses
+ * textos já passaram pelos validadores comerciais; no caminho Cloudflare
+ * eles NÃO vão para o modelo de imagem, e sim para a composição final.
+ * O fallback só completa título/preço quando o prompt não trouxe aspas.
+ */
+export function extractDescribeOverlayTexts(
+  imagePrompt: string,
+  fallback: readonly string[] = [],
+): DescribeOverlayText[] {
+  const quoted = [...imagePrompt.matchAll(/["“«]([^"”»]{2,60})["”»]/g)]
+    .map((match) => normalizeOverlayText(match[1] ?? ""))
+    .filter(
+      (text) =>
+        text.length >= 2 &&
+        text.length <= 60 &&
+        !/https?:\/\/|www\./iu.test(text),
+    );
+
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const text of quoted) {
+    const key = overlayTextKey(text);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(text);
+  }
+
+  const fallbackTexts = fallback
+    .map(normalizeOverlayText)
+    .filter((text) => text.length >= 2 && text.length <= 60);
+  const fallbackHeadline = fallbackTexts.find(
+    (text) => !isPriceOverlayText(text),
+  );
+  if (fallbackHeadline) {
+    const fallbackKey = overlayTextKey(fallbackHeadline);
+    const alreadyPresent = unique.some((text) => {
+      const key = overlayTextKey(text);
+      return key.includes(fallbackKey) || fallbackKey.includes(key);
+    });
+    if (!alreadyPresent) unique.unshift(fallbackHeadline);
+  }
+  const fallbackPrice = fallbackTexts.find(isPriceOverlayText);
+  if (fallbackPrice) {
+    const fallbackKey = overlayTextKey(fallbackPrice);
+    const quotedPriceIndex = unique.findIndex(isPriceOverlayText);
+    if (quotedPriceIndex < 0) {
+      unique.push(fallbackPrice);
+    } else if (overlayTextKey(unique[quotedPriceIndex] ?? "") !== fallbackKey) {
+      // Preço confirmado vence qualquer preço divergente entre aspas.
+      unique[quotedPriceIndex] = fallbackPrice;
+    }
+  }
+
+  const headline = unique.find((text) => !isPriceOverlayText(text));
+  const price = unique.find(isPriceOverlayText);
+  const details = unique.filter((text) => text !== headline && text !== price);
+  const ordered = [
+    ...(headline ? [{ text: headline, kind: "headline" as const }] : []),
+    ...(price ? [{ text: price, kind: "price" as const }] : []),
+    ...details.map((text) => ({ text, kind: "detail" as const })),
+  ];
+  return ordered.slice(0, 4);
+}
+
+/**
+ * Transforma o prompt completo em prompt de cena para a Cloudflare:
+ * remove textos entre aspas e frases sobre texto/logo/preço, e pede uma
+ * área limpa à esquerda para a composição exata do sistema.
+ */
+export function buildDescribeScenePrompt(
+  imagePrompt: string,
+  fallbackScene: string,
+  companyName?: string | null,
+): string {
+  const withoutQuoted = imagePrompt.replace(/["“«][^"”»]{1,80}["”»]/g, " ");
+  const forbidden =
+    /\b(texto|textos|letreiro|logo|logotipo|preço|preco|valor|escrito|escrita|tipografia|chamada|frase|título|titulo|headline|overlay|marca d['’]água|watermark)\b|R\$/iu;
+  const sentences = withoutQuoted
+    .split(/(?<=[.!?])\s+|\n+|;\s*/u)
+    .map((sentence) => normalizeOverlayText(sentence))
+    .filter((sentence) => sentence.length >= 12 && !forbidden.test(sentence));
+
+  let scene = sentences.join(" ");
+  const cleanCompanyName = companyName?.trim();
+  if (cleanCompanyName) {
+    scene = scene.split(cleanCompanyName).join("a empresa");
+  }
+  if (scene.length < 24) scene = normalizeOverlayText(fallbackScene);
+
+  return [
+    scene,
+    "Fotografia publicitária horizontal 16:9, produto principal à direita e lado esquerdo limpo, com espaço livre para composição posterior.",
+    "Absolutely no text, letters, numbers, words, signs, labels, logos, brand marks or watermark anywhere in the image.",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /** Dia de hoje em America/Sao_Paulo (sem horário de verão desde 2019). */

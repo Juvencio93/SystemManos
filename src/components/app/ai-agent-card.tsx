@@ -40,6 +40,7 @@ import {
   type AskAgentResponse,
 } from "@/lib/insights.functions";
 import { getBannerIntro } from "@/lib/banner-agent.functions";
+import { composeBannerImage } from "@/lib/banner-compose";
 import {
   getBannerDescribeStatus,
   generateBannerImage,
@@ -963,11 +964,20 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
         }
         return;
       }
-      const ext = response.mimeType === "image/jpeg" ? "jpg" : "png";
+      const finalImage =
+        response.kind === "composition"
+          ? await composeBannerImage({
+              sceneDataUrl: response.sceneDataUrl,
+              overlayTexts: response.overlayTexts,
+              logoDataUrl: response.logoDataUrl,
+            })
+          : { dataUrl: response.imageDataUrl, mimeType: response.mimeType };
+      if (token !== generationTokenRef.current) return;
+      const ext = finalImage.mimeType === "image/jpeg" ? "jpg" : "png";
       const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 12);
       setImage({
-        dataUrl: response.imageDataUrl,
-        mimeType: response.mimeType,
+        dataUrl: finalImage.dataUrl,
+        mimeType: finalImage.mimeType,
         summary: response.summary,
         fileName: `banner-${stamp}.${ext}`,
       });
@@ -1199,7 +1209,7 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
 BannerAgentDialog.displayName = "BannerAgentDialog";
 
 /**
- * Redimensiona a foto no navegador (máx. 1024 px, JPEG) antes de enviar:
+ * Redimensiona a foto no navegador (máx. 511 px, JPEG) antes de enviar:
  * a referência não precisa de resolução total e o corpo da requisição
  * fica longe do limite do serverless. Acima de ~1,2 MB de base64, tenta
  * de novo com qualidade menor; acima de 2 MB, rejeita.
@@ -1218,7 +1228,7 @@ async function resizeImageFile(file: File): Promise<string> {
     };
     element.src = url;
   });
-  const maxDim = 1024;
+  const maxDim = 511;
   const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
   const width = Math.max(1, Math.round(img.naturalWidth * scale));
   const height = Math.max(1, Math.round(img.naturalHeight * scale));

@@ -10,8 +10,10 @@ import {
   DESCRIBE_MAX_ATTACHMENTS,
   DESCRIBE_MAX_ATTACHMENT_CHARS,
   DESCRIBE_QUOTA_EXHAUSTED_MESSAGE,
+  buildDescribeScenePrompt,
   describeAttachmentsToPrune,
   describeFailureLabel,
+  extractDescribeOverlayTexts,
   describeQuotaStatus,
   splitDescribePromptParts,
   todayStartSaoPauloIso,
@@ -20,6 +22,7 @@ import {
 import {
   createVisualSceneContract,
   formatarBriefing,
+  formatOfferPrice,
   genericSegmentSceneHint,
   montarBriefing,
   requiredOfferFactsFromBrief,
@@ -33,6 +36,10 @@ import {
 } from "@/lib/banner-brief";
 import { interpretBannerBrief } from "@/lib/banner-interpret";
 import { resolveBannerConversationTurn } from "@/lib/banner-agent.functions";
+import {
+  cloudflareWorkersAiConfigured,
+  generateCloudflareScene,
+} from "@/lib/banner-cloudflare.server";
 import {
   CAMPAIGN_ASSET_MAX_BYTES,
   campaignAssetExtensionForMime,
@@ -165,14 +172,12 @@ export const generateBannerImage = createServerFn({ method: "POST" })
   )
   .handler(async ({ context, data }) => {
     const requestId = crypto.randomUUID();
-    const fail = async (
+    const failWithLabel = async (
       supabaseAdmin: SupabaseClient<Database> | null,
       companyId: string | null,
       companyName: string,
-      kind: string,
-      status?: number | undefined,
+      label: string,
     ) => {
-      const label = describeFailureLabel(kind, status);
       console.error("[BannerDescribe] generation failed", {
         requestId,
         companyId,
@@ -188,6 +193,13 @@ export const generateBannerImage = createServerFn({ method: "POST" })
       }
       return { success: false as const, error: DESCRIBE_GENERIC_ERROR };
     };
+    const fail = (
+      supabaseAdmin: SupabaseClient<Database> | null,
+      companyId: string | null,
+      companyName: string,
+      kind: string,
+      status?: number | undefined,
+    ) => failWithLabel(supabaseAdmin, companyId, companyName, describeFailureLabel(kind, status));
 
     try {
       const { resolveContext } = await import("./insights.functions");
@@ -222,11 +234,13 @@ export const generateBannerImage = createServerFn({ method: "POST" })
         };
       }
 
-      // Chave do painel: variável na Vercel, nunca o cofre do Muse (que
-      // o painel não enxerga) e nunca hardcoded ou logada.
-      const geminiKey = process.env["GEMINI_API_KEY"];
-      if (!geminiKey) {
-        return fail(supabaseAdmin, companyId, companyId, "missing_key");
+      // Chaves do painel: variáveis na Vercel, nunca hardcoded ou logadas.
+      // Cloudflare é tentada primeiro quando configurada; Gemini fica
+      // como alternativa automática. Sem nenhuma das duas, falha genérica.
+      const geminiKey = process.env["GEMINI_API_KEY"]?.trim();
+      const cloudflareConfigured = cloudflareWorkersAiConfigured();
+      if (!geminiKey && !cloudflareConfigured) {
+        return fail(supabaseAdmin, companyId, companyId, "missing_providers");
       }
 
       const attachmentErrors = validateDescribeAttachments(
@@ -342,24 +356,20 @@ export const generateBannerImage = createServerFn({ method: "POST" })
         return fail(supabaseAdmin, companyId, companyName, "validation");
       }
 
-      // Referências: logo automática + fotos anexadas (bytes, não URLs).
-      const references: GeminiPart[] = [];
+      // Referências decodificadas uma vez: fotos vão para os dois
+      // provedores; a logo só entra como referência no Gemini e como
+      // arquivo real na composição da cena da Cloudflare.
       const logoBytes = await fetchLogoBytes(logoUrl);
-      if (logoBytes) {
-        references.push({
-          inlineData: { mimeType: logoBytes.mimeType, data: toBase64(logoBytes.data) },
-        });
-      } else if (logoUrl) {
-        console.warn("[BannerDescribe] logo fetch failed, generating without logo reference", {
+      if (logoUrl && !logoBytes) {
+        console.warn("[BannerDescribe] logo fetch failed, generating without logo", {
           requestId,
         });
       }
-      for (const attachment of data.attachments) {
-        const decoded = decodeDataUrl(attachment.dataUrl);
-        if (!decoded) continue;
-        references.push({
-          inlineData: { mimeType: decoded.mimeType, data: decoded.bytes.toString("base64") },
-        });
+      const decodedAttachments = data.attachments
+        .map((attachment) => decodeDataUrl(attachment.dataUrl))
+        .filter((decoded): decoded is NonNullable<typeof decoded> => Boolean(decoded));
+
+      for (const decoded of decodedAttachments) {
         // Guarda o link (nunca os bytes) para reuso futuro e contagem.
         // O MIME já vem allowlistado (decodeDataUrl só aceita PNG/JPEG/
         // WebP e validateDescribeAttachments barra o resto), mas a extensão
@@ -423,109 +433,210 @@ export const generateBannerImage = createServerFn({ method: "POST" })
         }
       }
 
-      // Geração: a imagem NÃO fica salva no servidor — volta em base64
-      // para o navegador e o botão Salvar baixa direto.
-      let geminiResponse: Response;
-      try {
-        geminiResponse = await fetch(GEMINI_API_URL, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": geminiKey,
-          },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [
-                  { text: parts.imagePrompt },
-                  ...references,
-                ] as GeminiPart[],
-              },
-            ],
-            generationConfig: {
-              responseModalities: ["TEXT", "IMAGE"],
-              imageConfig: { aspectRatio: "16:9" },
-            },
-          }),
-          signal: AbortSignal.timeout(60_000),
-        });
-      } catch (fetchError) {
-        const timedOut =
-          fetchError instanceof Error && /abort|timeout/i.test(fetchError.name + fetchError.message);
-        return fail(supabaseAdmin, companyId, companyName, timedOut ? "timeout" : "network");
-      }
-      if (!geminiResponse.ok) {
-        return fail(supabaseAdmin, companyId, companyName, "http", geminiResponse.status);
-      }
-      let geminiJson: {
-        candidates?: {
-          content?: { parts?: { inlineData?: { mimeType?: string; data?: string } }[] };
-        }[];
-      };
-      try {
-        geminiJson = (await geminiResponse.json()) as typeof geminiJson;
-      } catch {
-        return fail(supabaseAdmin, companyId, companyName, "bad_response");
-      }
-      const imagePart = geminiJson.candidates
-        ?.flatMap((candidate) => candidate.content?.parts ?? [])
-        .find((part) => part.inlineData?.data);
-      const imageData = imagePart?.inlineData?.data;
-      const imageMime = imagePart?.inlineData?.mimeType ?? "image/png";
-      if (!imageData) {
-        return fail(supabaseAdmin, companyId, companyName, "no_image");
-      }
-
-      // Débito só após sucesso. Falha no registro não tira a imagem do
-      // usuário (já gerada e paga) — vira alerta ao ADM.
-      try {
-        const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc(
-          "record_banner_image_generation",
-          {
-            _user_id: context.userId,
-            _company_id: companyId,
-            ...(branchId ? { _branch_id: branchId } : {}),
-            _prompt: parts.imagePrompt.slice(0, 2_000),
-          },
-        );
-        const rpcAllowed = (rpcResult as { allowed?: boolean } | null)?.allowed;
-        if (rpcError || rpcAllowed === false) {
-          throw new Error(rpcError?.message ?? "quota race at debit");
-        }
-      } catch {
+      // Débito só após sucesso de um dos provedores. Falha no registro
+      // não tira a imagem do usuário — vira alerta ao ADM.
+      const debitQuota = async () => {
         try {
-          const { error: insertError } = await supabaseAdmin
-            .from("image_generations")
-            .insert({
-              company_id: companyId,
-              branch_id: branchId,
-              user_id: context.userId,
-              prompt: parts.imagePrompt.slice(0, 2_000),
-              image_url: null,
+          const { data: rpcResult, error: rpcError } = await supabaseAdmin.rpc(
+            "record_banner_image_generation",
+            {
+              _user_id: context.userId,
+              _company_id: companyId,
+              ...(branchId ? { _branch_id: branchId } : {}),
+              _prompt: parts.imagePrompt.slice(0, 2_000),
+            },
+          );
+          const rpcAllowed = (rpcResult as { allowed?: boolean } | null)?.allowed;
+          if (rpcError || rpcAllowed === false) {
+            throw new Error(rpcError?.message ?? "quota race at debit");
+          }
+        } catch {
+          try {
+            const { error: insertError } = await supabaseAdmin
+              .from("image_generations")
+              .insert({
+                company_id: companyId,
+                branch_id: branchId,
+                user_id: context.userId,
+                prompt: parts.imagePrompt.slice(0, 2_000),
+                image_url: null,
+              });
+            if (insertError) throw insertError;
+          } catch (debitError) {
+            console.error("[BannerDescribe] quota debit failed after success", {
+              requestId,
+              error: debitError instanceof Error ? debitError.message : "unknown",
             });
-          if (insertError) throw insertError;
-        } catch (debitError) {
-          console.error("[BannerDescribe] quota debit failed after success", {
-            requestId,
-            error: debitError instanceof Error ? debitError.message : "unknown",
-          });
-          await reportDescribeFailureToAdmin(supabaseAdmin, {
-            companyId,
-            companyName,
-            requestId,
-            label: describeFailureLabel("debit"),
-          });
+            await reportDescribeFailureToAdmin(supabaseAdmin, {
+              companyId,
+              companyName,
+              requestId,
+              label: describeFailureLabel("debit"),
+            });
+          }
         }
+      };
+      const successQuota = () => {
+        const afterQuota = describeQuotaStatus((count ?? 0) + 1);
+        return { used: afterQuota.used, remaining: afterQuota.remaining };
+      };
+
+      const providerFailures: string[] = [];
+
+      // 1) Cloudflare: gera só a cena, sem texto e sem logo. O navegador
+      // compõe texto/preço validados e a logo real por cima.
+      if (cloudflareConfigured) {
+        const fallbackOverlay = [
+          requiredFacts.subject ?? requiredFacts.items.join(" + "),
+          requiredFacts.pricedItems?.length
+            ? requiredFacts.pricedItems
+                .map((item) => `${item.item} ${formatOfferPrice(item.price)}`)
+                .join(" · ")
+            : requiredFacts.price !== undefined
+              ? formatOfferPrice(requiredFacts.price) +
+                (requiredFacts.priceUnit ? `/${requiredFacts.priceUnit}` : "")
+              : requiredFacts.commercialCopy,
+          requiredFacts.validity ?? requiredFacts.weekday,
+          requiredFacts.time ? `Às ${requiredFacts.time}` : undefined,
+        ].filter((text): text is string => Boolean(text?.trim()));
+        const overlayTexts = extractDescribeOverlayTexts(
+          parts.imagePrompt,
+          fallbackOverlay,
+        );
+        const scenePrompt = buildDescribeScenePrompt(
+          parts.imagePrompt,
+          genericScene,
+          companyName,
+        );
+        const scene = await generateCloudflareScene({
+          prompt: scenePrompt,
+          references: decodedAttachments.map((decoded) => ({
+            mimeType: decoded.mimeType,
+            bytes: decoded.bytes,
+          })),
+        });
+        if (scene.ok) {
+          await debitQuota();
+          return {
+            success: true as const,
+            kind: "composition" as const,
+            sceneDataUrl: `data:${scene.mimeType};base64,${scene.data}`,
+            overlayTexts,
+            logoDataUrl:
+              logoBytes && logoBytes.data.length <= 1_500_000
+                ? `data:${logoBytes.mimeType};base64,${toBase64(logoBytes.data)}`
+                : null,
+            summary: parts.summary,
+            quota: successQuota(),
+          };
+        }
+        const label = describeFailureLabel(scene.kind, scene.status);
+        providerFailures.push(label);
+        console.warn("[BannerDescribe] Cloudflare scene failed, trying Gemini", {
+          requestId,
+          label,
+        });
       }
 
-      const afterQuota = describeQuotaStatus((count ?? 0) + 1);
-      return {
-        success: true as const,
-        imageDataUrl: `data:${imageMime};base64,${imageData}`,
-        mimeType: imageMime,
-        summary: parts.summary,
-        quota: { used: afterQuota.used, remaining: afterQuota.remaining },
-      };
+      // 2) Gemini: caminho direto já existente, com logo e fotos como
+      // referências e texto gerado pelo próprio modelo.
+      if (geminiKey) {
+        const references: GeminiPart[] = [];
+        if (logoBytes) {
+          references.push({
+            inlineData: {
+              mimeType: logoBytes.mimeType,
+              data: toBase64(logoBytes.data),
+            },
+          });
+        }
+        for (const decoded of decodedAttachments) {
+          references.push({
+            inlineData: {
+              mimeType: decoded.mimeType,
+              data: decoded.bytes.toString("base64"),
+            },
+          });
+        }
+
+        let geminiResponse: Response | null = null;
+        try {
+          geminiResponse = await fetch(GEMINI_API_URL, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": geminiKey,
+            },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [{ text: parts.imagePrompt }, ...references] as GeminiPart[],
+                },
+              ],
+              generationConfig: {
+                responseModalities: ["TEXT", "IMAGE"],
+                imageConfig: { aspectRatio: "16:9" },
+              },
+            }),
+            signal: AbortSignal.timeout(60_000),
+          });
+        } catch (fetchError) {
+          const timedOut =
+            fetchError instanceof Error &&
+            /abort|timeout/i.test(fetchError.name + fetchError.message);
+          providerFailures.push(
+            describeFailureLabel(timedOut ? "gemini_timeout" : "gemini_network"),
+          );
+        }
+
+        if (geminiResponse && !geminiResponse.ok) {
+          providerFailures.push(
+            describeFailureLabel("gemini_http", geminiResponse.status),
+          );
+        } else if (geminiResponse) {
+          type GeminiImageResponse = {
+            candidates?: {
+              content?: {
+                parts?: { inlineData?: { mimeType?: string; data?: string } }[];
+              };
+            }[];
+          };
+          let geminiJson: GeminiImageResponse | null = null;
+          try {
+            geminiJson = (await geminiResponse.json()) as GeminiImageResponse;
+          } catch {
+            providerFailures.push(describeFailureLabel("gemini_bad_response"));
+          }
+          const imagePart = geminiJson?.candidates
+            ?.flatMap((candidate) => candidate.content?.parts ?? [])
+            .find((part) => part.inlineData?.data);
+          const imageData = imagePart?.inlineData?.data;
+          const imageMime = imagePart?.inlineData?.mimeType ?? "image/png";
+          if (imageData) {
+            await debitQuota();
+            return {
+              success: true as const,
+              kind: "final" as const,
+              imageDataUrl: `data:${imageMime};base64,${imageData}`,
+              mimeType: imageMime,
+              summary: parts.summary,
+              quota: successQuota(),
+            };
+          }
+          if (geminiJson) {
+            providerFailures.push(describeFailureLabel("gemini_no_image"));
+          }
+        }
+      } else {
+        providerFailures.push(describeFailureLabel("missing_key"));
+      }
+
+      return failWithLabel(
+        supabaseAdmin,
+        companyId,
+        companyName,
+        providerFailures.join(" · ") || describeFailureLabel("missing_providers"),
+      );
     } catch (e: unknown) {
       console.error("[BannerDescribe] Internal Error:", {
         requestId,
