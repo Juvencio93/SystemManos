@@ -589,6 +589,13 @@ export function DashboardDemo() {
       if (started) return;
       started = true;
       observer?.disconnect();
+      // Abre já no meio de um dia típico (exemplo rotulado na landing),
+      // nunca zerado: painel vazio parece negócio sem movimento.
+      if (liveRef.current.tick === 0) {
+        let seeded = liveRef.current;
+        for (let i = 0; i < 84; i += 1) seeded = nextLive(seeded);
+        applyLive(seeded);
+      }
       startLive();
     };
 
@@ -624,7 +631,7 @@ export function DashboardDemo() {
       >
         <p className="mb-3 flex items-center justify-center">
           <span className="inline-flex items-center gap-2 rounded-full border border-amber-300/30 bg-amber-300/10 px-3 py-1.5 text-xs font-bold text-amber-200">
-            Demonstração com dados de exemplo
+            Exemplo: um dia típico de movimento
           </span>
         </p>
         <ClientDashboardRedesign data={liveInsights} isLoading={false} />
