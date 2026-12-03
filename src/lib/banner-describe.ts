@@ -313,6 +313,109 @@ export function buildDescribeScenePrompt(
     .join(" ");
 }
 
+export type DescribeFallbackFacts = {
+  items: readonly string[];
+  pricedItems?:
+    | readonly { item: string; price: number; unit?: string | undefined }[]
+    | undefined;
+  price?: number | undefined;
+  priceUnit?: string | undefined;
+  commercialCopy?: string | undefined;
+  validity?: string | undefined;
+  weekday?: string | undefined;
+  weekdays?: readonly string[] | undefined;
+  time?: string | undefined;
+  subject?: string | undefined;
+  recurrence?: "NONE" | "WEEKLY" | undefined;
+};
+
+function truncateOverlayText(text: string, maxLength = 40): string {
+  const clean = normalizeOverlayText(text).replace(/["“”«»]/g, "");
+  if (clean.length <= maxLength) return clean;
+  const cut = clean.slice(0, maxLength + 1);
+  const lastSpace = cut.lastIndexOf(" ");
+  return (lastSpace > 12 ? cut.slice(0, lastSpace) : clean.slice(0, maxLength)).trim();
+}
+
+function formatFallbackPrice(price: number, unit?: string | undefined): string {
+  const value = `R$ ${price.toFixed(2).replace(".", ",")}`;
+  return unit ? `${value}/${unit}` : value;
+}
+
+/**
+ * Prompt determinístico de reserva. Se o construtor de texto insistir numa
+ * frase reprovada pelos validadores (ex.: alegar o ambiente real da empresa),
+ * a geração não morre: monta-se um prompt simples só com fatos confirmados,
+ * cenário genérico do segmento e textos exatos. O chamador valida este
+ * prompt com os mesmos validadores antes de usar.
+ */
+export function buildDescribeFallbackPrompt(input: {
+  description: string;
+  genericScene: string;
+  hasLogo: boolean;
+  facts: DescribeFallbackFacts;
+}): string {
+  const { facts } = input;
+  const headlineSource =
+    facts.subject?.trim() ||
+    facts.items.filter(Boolean).join(" + ") ||
+    input.description;
+  const headline = truncateOverlayText(headlineSource);
+  const texts: string[] = [];
+  const addText = (text: string | undefined) => {
+    const clean = text ? normalizeOverlayText(text).replace(/["“”«»]/g, "") : "";
+    if (!clean || clean.length > 40) return;
+    if (!texts.some((existing) => overlayTextKey(existing) === overlayTextKey(clean))) {
+      texts.push(clean);
+    }
+  };
+
+  addText(headline);
+  if (facts.pricedItems?.length) {
+    for (const priced of facts.pricedItems) {
+      addText(
+        priced.price > 0
+          ? `${priced.item} ${formatFallbackPrice(priced.price, priced.unit)}`
+          : `${priced.item} ${facts.commercialCopy ?? "grátis"}`,
+      );
+    }
+  } else if (facts.price !== undefined && facts.price > 0) {
+    addText(formatFallbackPrice(facts.price, facts.priceUnit));
+  } else if (facts.commercialCopy) {
+    addText(facts.commercialCopy);
+  }
+
+  const weekdays = facts.weekdays?.length
+    ? [...facts.weekdays]
+    : facts.weekday
+      ? [facts.weekday]
+      : [];
+  const temporalParts = [
+    facts.validity,
+    weekdays.length
+      ? `${facts.recurrence === "WEEKLY" ? "Toda " : ""}${weekdays.join(" e ")}`
+      : undefined,
+    facts.time ? `Às ${facts.time}` : undefined,
+  ].filter((part): part is string => Boolean(part?.trim()));
+  if (temporalParts.length) addText(temporalParts.join(" · "));
+
+  const product = truncateOverlayText(
+    facts.items.filter(Boolean).join(", ") || headlineSource,
+    90,
+  );
+  const quotedTexts = texts.slice(0, 4).map((text) => `"${text}"`).join(", ");
+  return [
+    `Fotografia publicitária horizontal 16:9 de ${product}, em ${normalizeOverlayText(input.genericScene)}.`,
+    "Produto em destaque à direita, lado esquerdo limpo e leitura fácil.",
+    quotedTexts ? `Textos exatos do banner: ${quotedTexts}.` : "",
+    input.hasLogo
+      ? "Use a logo oficial anexada como referência, fiel e sem redesenhar, ocupando no máximo 12% da peça."
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 /** Dia de hoje em America/Sao_Paulo (sem horário de verão desde 2019). */
 export function todaySaoPaulo(now: Date = new Date()): string {
   const parts = new Intl.DateTimeFormat("en-CA", {

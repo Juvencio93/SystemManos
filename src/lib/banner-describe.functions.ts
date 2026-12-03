@@ -10,6 +10,7 @@ import {
   DESCRIBE_MAX_ATTACHMENTS,
   DESCRIBE_MAX_ATTACHMENT_CHARS,
   DESCRIBE_QUOTA_EXHAUSTED_MESSAGE,
+  buildDescribeFallbackPrompt,
   buildDescribeScenePrompt,
   describeAttachmentsToPrune,
   describeFailureLabel,
@@ -348,12 +349,33 @@ export const generateBannerImage = createServerFn({ method: "POST" })
         }
       }
       if (violations.length > 0) {
-        console.error("[BannerDescribe] prompt rejected by validators", {
-          requestId,
-          violationCount: violations.length,
-          reasons: violations.map((v) => v.reason),
+        // Última reserva determinística: o modelo de texto pode insistir
+        // numa frase reprovada (ex.: ambiente real da empresa). Em vez de
+        // derrubar a geração, usa um prompt simples só com fatos
+        // confirmados — validado pelas mesmas regras antes de seguir.
+        const fallbackPrompt = buildDescribeFallbackPrompt({
+          description: data.description,
+          genericScene,
+          hasLogo: Boolean(logoUrl),
+          facts: requiredFacts,
         });
-        return fail(supabaseAdmin, companyId, companyName, "validation");
+        const fallbackViolations = collectViolations(fallbackPrompt);
+        if (fallbackViolations.length === 0) {
+          console.warn("[BannerDescribe] using deterministic fallback prompt", {
+            requestId,
+            reasons: violations.map((v) => v.reason),
+          });
+          parts = { ...parts, imagePrompt: fallbackPrompt };
+          violations = [];
+        } else {
+          console.error("[BannerDescribe] prompt rejected by validators", {
+            requestId,
+            violationCount: violations.length,
+            reasons: violations.map((v) => v.reason),
+            fallbackReasons: fallbackViolations.map((v) => v.reason),
+          });
+          return fail(supabaseAdmin, companyId, companyName, "validation");
+        }
       }
 
       // Referências decodificadas uma vez: fotos vão para os dois

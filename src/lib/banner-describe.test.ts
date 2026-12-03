@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildDescribeFallbackPrompt,
   buildDescribeScenePrompt,
   DESCRIBE_GENERIC_ERROR,
   DESCRIBE_MAX_ATTACHMENTS,
@@ -14,6 +15,17 @@ import {
   todayStartSaoPauloIso,
   validateDescribeAttachments,
 } from "./banner-describe";
+import {
+  createVisualSceneContract,
+  validatePromptCommercialCopy,
+  validatePromptLogoReference,
+  validatePromptNoRegistryData,
+  validatePromptOfferTexts,
+  validatePromptTemporalFacts,
+  validatePromptTextQuality,
+  validatePromptVisualGrounding,
+  type RequiredOfferFacts,
+} from "./banner-brief";
 
 describe("describeQuotaStatus", () => {
   it("mostra 2 de 2 no início do dia", () => {
@@ -163,5 +175,42 @@ describe("buildDescribeScenePrompt", () => {
     expect(scene).not.toContain("R$ 14,99");
     expect(scene).not.toContain("Padaria Central");
     expect(scene).toContain("Absolutely no text");
+  });
+});
+
+describe("buildDescribeFallbackPrompt", () => {
+  it("monta prompt seguro quando o construtor alega o ambiente da empresa", () => {
+    const facts: RequiredOfferFacts = {
+      items: ["Arroz Carreteiro"],
+      subject: "Arroz Carreteiro",
+      commercialCopy: "por conta da casa",
+      price: 0,
+      hasLogo: true,
+      scope: "confirmed",
+    };
+    const prompt = buildDescribeFallbackPrompt({
+      description: "Arroz Carreteiro por conta da casa",
+      genericScene:
+        "salão genérico e acolhedor de restaurante (mesas postas, luz quente)",
+      hasLogo: true,
+      facts,
+    });
+
+    expect(prompt).toContain('"Arroz Carreteiro"');
+    expect(prompt).toContain('"por conta da casa"');
+    expect(prompt).not.toContain("Boteco do Barao");
+    expect([
+      ...validatePromptVisualGrounding(
+        prompt,
+        createVisualSceneContract("UNCONFIRMED"),
+        "Boteco do Barao",
+      ),
+      ...validatePromptNoRegistryData(prompt),
+      ...validatePromptCommercialCopy(prompt, facts),
+      ...validatePromptOfferTexts(prompt, facts),
+      ...validatePromptTemporalFacts(prompt, facts),
+      ...validatePromptTextQuality(prompt),
+      ...validatePromptLogoReference([prompt], true),
+    ]).toEqual([]);
   });
 });
