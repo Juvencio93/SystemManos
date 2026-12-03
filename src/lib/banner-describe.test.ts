@@ -214,3 +214,29 @@ describe("buildDescribeFallbackPrompt", () => {
     ]).toEqual([]);
   });
 });
+
+describe("correções do teste do Boteco", () => {
+  it("não soma GRÁTIS quando a expressão é 'por conta da casa'", () => {
+    expect(
+      extractDescribeOverlayTexts(
+        'Foto com os textos "Arroz Carreteiro" e "por conta da casa".',
+        ["Arroz Carreteiro", "por conta da casa"],
+      ),
+    ).toEqual([
+      { text: "Arroz Carreteiro", kind: "headline" },
+      { text: "por conta da casa", kind: "detail" },
+    ]);
+  });
+
+  it("cena exige o produto visível e proíbe reproduzir logo da referência", () => {
+    const scene = buildDescribeScenePrompt(
+      "Fotografia em salão genérico de restaurante.",
+      "salão genérico de restaurante",
+      "Boteco do Barao",
+      "Arroz Carreteiro",
+    );
+    expect(scene).toContain("Produto principal obrigatório");
+    expect(scene).toContain("Arroz Carreteiro");
+    expect(scene).toContain("Não reproduza nenhuma logo");
+  });
+});

@@ -512,12 +512,23 @@ export const generateBannerImage = createServerFn({ method: "POST" })
           requiredFacts.subject ?? requiredFacts.items.join(" + "),
           requiredFacts.pricedItems?.length
             ? requiredFacts.pricedItems
-                .map((item) => `${item.item} ${formatOfferPrice(item.price)}`)
+                .map(
+                  (item) =>
+                    `${item.item} ${
+                      item.price === 0 && requiredFacts.commercialCopy
+                        ? requiredFacts.commercialCopy
+                        : formatOfferPrice(item.price)
+                    }`,
+                )
                 .join(" · ")
-            : requiredFacts.price !== undefined
-              ? formatOfferPrice(requiredFacts.price) +
-                (requiredFacts.priceUnit ? `/${requiredFacts.priceUnit}` : "")
-              : requiredFacts.commercialCopy,
+            : requiredFacts.price === 0 && requiredFacts.commercialCopy
+              ? // "Por conta da casa" já diz que é grátis: nunca somar
+                // um selo GRÁTIS por cima da expressão do cliente.
+                requiredFacts.commercialCopy
+              : requiredFacts.price !== undefined
+                ? formatOfferPrice(requiredFacts.price) +
+                  (requiredFacts.priceUnit ? `/${requiredFacts.priceUnit}` : "")
+                : requiredFacts.commercialCopy,
           requiredFacts.validity ?? requiredFacts.weekday,
           requiredFacts.time ? `Às ${requiredFacts.time}` : undefined,
         ].filter((text): text is string => Boolean(text?.trim()));
@@ -529,6 +540,8 @@ export const generateBannerImage = createServerFn({ method: "POST" })
           parts.imagePrompt,
           genericScene,
           companyName,
+          requiredFacts.items.filter(Boolean).join(", ") ||
+            requiredFacts.subject,
         );
         const scene = await generateCloudflareScene({
           prompt: scenePrompt,

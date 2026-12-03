@@ -288,6 +288,7 @@ export function buildDescribeScenePrompt(
   imagePrompt: string,
   fallbackScene: string,
   companyName?: string | null,
+  product?: string | null,
 ): string {
   const withoutQuoted = imagePrompt.replace(/["“«][^"”»]{1,80}["”»]/g, " ");
   const forbidden =
@@ -304,9 +305,14 @@ export function buildDescribeScenePrompt(
   }
   if (scene.length < 24) scene = normalizeOverlayText(fallbackScene);
 
+  const cleanProduct = product?.trim();
   return [
     scene,
+    cleanProduct
+      ? `Produto principal obrigatório, grande, bem visível e em primeiro plano ocupando a metade direita da imagem: ${cleanProduct}. A cena precisa mostrar esse produto de verdade, servido e apetitoso quando for comida.`
+      : "",
     "Fotografia publicitária horizontal 16:9, produto principal à direita e lado esquerdo limpo, com espaço livre para composição posterior.",
+    "Use as fotos de referência só para a aparência do produto. Não reproduza nenhuma logo, brasão, marca, letreiro ou texto que apareça nas referências.",
     "Absolutely no text, letters, numbers, words, signs, labels, logos, brand marks or watermark anywhere in the image.",
   ]
     .filter(Boolean)
