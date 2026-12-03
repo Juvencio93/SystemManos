@@ -845,6 +845,10 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
     fileName: string;
   } | null>(null);
   const [dimensions, setDimensions] = useState<{ w: number; h: number } | null>(null);
+  const [options, setOptions] = useState<
+    { id: string; label: string; dataUrl: string; mimeType: string; fileName: string }[]
+  >([]);
+  const [selectedOption, setSelectedOption] = useState(0);
 
   const generationStartRef = useRef<number | null>(null);
   const generationTokenRef = useRef(0);
@@ -890,6 +894,8 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
     setQuotaExhausted(false);
     setImage(null);
     setDimensions(null);
+    setOptions([]);
+    setSelectedOption(0);
   };
 
   useImperativeHandle(ref, () => ({
@@ -947,6 +953,8 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
     setQuotaExhausted(false);
     setImage(null);
     setDimensions(null);
+    setOptions([]);
+    setSelectedOption(0);
     try {
       const response = await generate({
         data: {
@@ -964,23 +972,46 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
         }
         return;
       }
-      const finalImage =
-        response.kind === "composition"
-          ? await composeBannerImage({
-              sceneDataUrl: response.sceneDataUrl,
+      const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 12);
+      if (response.kind === "composition") {
+        await document.fonts?.ready.catch(() => undefined);
+        const composed = await Promise.all(
+          response.options.map(async (option, index) => {
+            const finalImage = await composeBannerImage({
+              sceneDataUrl: option.sceneDataUrl,
               overlayTexts: response.overlayTexts,
               logoDataUrl: response.logoDataUrl,
-            })
-          : { dataUrl: response.imageDataUrl, mimeType: response.mimeType };
-      if (token !== generationTokenRef.current) return;
-      const ext = finalImage.mimeType === "image/jpeg" ? "jpg" : "png";
-      const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 12);
-      setImage({
-        dataUrl: finalImage.dataUrl,
-        mimeType: finalImage.mimeType,
-        summary: response.summary,
-        fileName: `banner-${stamp}.${ext}`,
-      });
+              layout: option.id,
+            });
+            return {
+              id: option.id,
+              label: option.label,
+              dataUrl: finalImage.dataUrl,
+              mimeType: finalImage.mimeType,
+              fileName: `banner-${stamp}-opcao-${index + 1}.jpg`,
+            };
+          }),
+        );
+        if (token !== generationTokenRef.current) return;
+        const first = composed[0];
+        if (!first) throw new Error("no options");
+        setOptions(composed);
+        setSelectedOption(0);
+        setImage({
+          dataUrl: first.dataUrl,
+          mimeType: first.mimeType,
+          summary: response.summary,
+          fileName: first.fileName,
+        });
+      } else {
+        const ext = response.mimeType === "image/jpeg" ? "jpg" : "png";
+        setImage({
+          dataUrl: response.imageDataUrl,
+          mimeType: response.mimeType,
+          summary: response.summary,
+          fileName: `banner-${stamp}.${ext}`,
+        });
+      }
       setStatus((prev) =>
         prev
           ? { ...prev, used: response.quota.used, remaining: response.quota.remaining }
@@ -1033,7 +1064,7 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
             <p className="text-[11px] text-muted-foreground">
               {quotaExhausted
                 ? "Você já usou as 2 gerações de hoje. Volta amanhã."
-                : `Você ainda pode gerar ${status.remaining} de 2 imagens hoje.`}
+                : `Você ainda pode gerar ${status.remaining} de 2 vezes hoje — cada geração traz 3 opções.`}
             </p>
           )}
 
@@ -1120,10 +1151,10 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
             {isGenerating ? (
               <>
                 <RefreshCw className="size-4 mr-2 animate-spin" />
-                Gerando imagem... {elapsed}s
+                Gerando 3 opções... {elapsed}s
               </>
             ) : (
-              "Gerar imagem"
+              "Gerar 3 opções"
             )}
           </Button>
           {isGenerating && (
@@ -1156,6 +1187,35 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
               <p className="text-xs text-muted-foreground">
                 Entendemos assim: {image.summary}
               </p>
+              {options.length > 1 && (
+                <div className="grid grid-cols-3 gap-2">
+                  {options.map((option, index) => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedOption(index);
+                        setImage({
+                          dataUrl: option.dataUrl,
+                          mimeType: option.mimeType,
+                          summary: image.summary,
+                          fileName: option.fileName,
+                        });
+                      }}
+                      className={`overflow-hidden rounded-lg border text-left ${
+                        index === selectedOption
+                          ? "border-cyan-400 ring-2 ring-cyan-400/40"
+                          : "border-white/10"
+                      }`}
+                    >
+                      <img src={option.dataUrl} alt={option.label} className="aspect-video w-full object-cover" />
+                      <span className="block px-2 py-1.5 text-[11px] font-medium text-white">
+                        {index + 1}. {option.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
               <img
                 src={image.dataUrl}
                 alt="Banner gerado"
@@ -1189,6 +1249,8 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
                     onClick={() => {
                       setImage(null);
                       setDimensions(null);
+                      setOptions([]);
+                      setSelectedOption(0);
                     }}
                   >
                     Gerar outra

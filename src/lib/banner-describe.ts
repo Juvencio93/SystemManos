@@ -319,6 +319,54 @@ export function buildDescribeScenePrompt(
     .join(" ");
 }
 
+export type BannerArtConceptId = "close" | "lifestyle" | "editorial";
+
+export type BannerArtDirection = {
+  id: BannerArtConceptId;
+  label: string;
+  direction: string;
+};
+
+/**
+ * Direção de arte das 3 opções. Cada conceito muda câmera, luz, fundo e
+ * composição de verdade — não é a mesma foto com outra cor. Os fatos do
+ * pedido são os mesmos nas três; o que muda é a fotografia.
+ */
+export function buildDescribeArtDirections(input: {
+  product: string;
+  genericScene: string;
+}): BannerArtDirection[] {
+  const product = normalizeOverlayText(input.product) || "produto principal";
+  const scene = normalizeOverlayText(input.genericScene);
+  return [
+    {
+      id: "close",
+      label: "Close-up",
+      direction:
+        `Direção de arte CLOSE-UP DRAMÁTICO: fotografia publicitária macro de ${product}, ` +
+        "ângulo de 45 graus, produto enorme ocupando a metade direita, textura e detalhes bem visíveis, " +
+        "vapor ou brilho apetitoso quando for comida, luz lateral dramática, fundo escuro e desfocado, " +
+        "profundidade de campo curta, cores ricas e contraste alto. Lado esquerdo mais escuro e limpo para o texto.",
+    },
+    {
+      id: "lifestyle",
+      label: "Clima do lugar",
+      direction:
+        `Direção de arte LIFESTYLE: ${product} servido e em destaque no centro-direita, ` +
+        `em ${scene}, mesa posta com capricho, luz natural quente de janela, ambiente acolhedor desfocado ao fundo, ` +
+        "sensação de momento real e convidativo, fotografia editorial de revista. Parte inferior mais limpa para o texto.",
+    },
+    {
+      id: "editorial",
+      label: "Editorial",
+      direction:
+        `Direção de arte EDITORIAL DE ESTÚDIO: ${product} em primeiro plano à direita sobre superfície limpa, ` +
+        "fundo de cor sólida elegante com degradê suave, ingredientes ou elementos do produto arranjados ao redor com capricho, " +
+        "luz de estúdio suave e profissional, sombras delicadas, composição minimalista premium. Lado esquerdo livre para o texto.",
+    },
+  ];
+}
+
 export type DescribeFallbackFacts = {
   items: readonly string[];
   pricedItems?:

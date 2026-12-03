@@ -1,10 +1,75 @@
-import type { DescribeOverlayText } from "@/lib/banner-describe";
+import type {
+  BannerArtConceptId,
+  DescribeOverlayText,
+} from "@/lib/banner-describe";
 
 export type BannerCompositionInput = {
   sceneDataUrl: string;
   overlayTexts: readonly DescribeOverlayText[];
   logoDataUrl?: string | null | undefined;
+  layout?: BannerArtConceptId | undefined;
 };
+
+const FONT_FAMILY = "Archivo, Inter, Arial, Helvetica, sans-serif";
+const FALLBACK_ACCENT = "#22d3ee";
+
+/**
+ * Cor de destaque da marca a partir dos pixels da logo: a cor viva mais
+ * presente, ignorando branco, preto e cinza. Sem cor viva, usa o ciano.
+ */
+export function chooseBrandAccent(rgba: ArrayLike<number>): string {
+  const buckets = new Map<string, { count: number; r: number; g: number; b: number }>();
+  for (let i = 0; i + 3 < rgba.length; i += 4) {
+    const r = rgba[i] ?? 0;
+    const g = rgba[i + 1] ?? 0;
+    const b = rgba[i + 2] ?? 0;
+    const a = rgba[i + 3] ?? 0;
+    if (a < 200) continue;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    if (max < 60 || max - min < 45) continue;
+    const key = `${Math.round(r / 32)}-${Math.round(g / 32)}-${Math.round(b / 32)}`;
+    const bucket = buckets.get(key) ?? { count: 0, r: 0, g: 0, b: 0 };
+    bucket.count += 1;
+    bucket.r += r;
+    bucket.g += g;
+    bucket.b += b;
+    buckets.set(key, bucket);
+  }
+  let best: { count: number; r: number; g: number; b: number } | null = null;
+  for (const bucket of buckets.values()) {
+    if (!best || bucket.count > best.count) best = bucket;
+  }
+  if (!best || best.count < 8) return FALLBACK_ACCENT;
+  const channel = (value: number) =>
+    Math.round(value / best.count)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${channel(best.r)}${channel(best.g)}${channel(best.b)}`;
+}
+
+function accentTextColor(hex: string): string {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.62 ? "#111827" : "#ffffff";
+}
+
+function extractLogoAccent(logo: HTMLImageElement | null): string {
+  if (!logo) return FALLBACK_ACCENT;
+  try {
+    const sample = document.createElement("canvas");
+    sample.width = 48;
+    sample.height = 48;
+    const sampleCtx = sample.getContext("2d", { willReadFrequently: true });
+    if (!sampleCtx) return FALLBACK_ACCENT;
+    sampleCtx.drawImage(logo, 0, 0, 48, 48);
+    return chooseBrandAccent(sampleCtx.getImageData(0, 0, 48, 48).data);
+  } catch {
+    return FALLBACK_ACCENT;
+  }
+}
 
 const WIDTH = 1280;
 const HEIGHT = 720;
@@ -98,11 +163,11 @@ function fitFontSize(
 ): number {
   let size = startSize;
   while (size > minSize) {
-    ctx.font = `${weight} ${size}px Arial, Helvetica, sans-serif`;
+    ctx.font = `${weight} ${size}px ${FONT_FAMILY}`;
     if (ctx.measureText(text).width <= maxWidth) break;
     size -= 2;
   }
-  ctx.font = `${weight} ${size}px Arial, Helvetica, sans-serif`;
+  ctx.font = `${weight} ${size}px ${FONT_FAMILY}`;
   return size;
 }
 
@@ -127,41 +192,88 @@ export async function composeBannerImage(
 
   drawCover(ctx, scene, WIDTH, HEIGHT);
 
-  // Véu desfocado no lado do texto: além de dar leitura, apaga qualquer
-  // letra que o modelo teime em desenhar na cena.
-  const veil = document.createElement("canvas");
-  veil.width = WIDTH;
-  veil.height = HEIGHT;
-  const veilCtx = veil.getContext("2d");
-  if (veilCtx) {
-    veilCtx.filter = "blur(18px) brightness(0.42)";
-    drawCover(veilCtx, scene, WIDTH, HEIGHT);
-    veilCtx.filter = "none";
-    veilCtx.globalCompositeOperation = "destination-in";
-    const veilGradient = veilCtx.createLinearGradient(0, 0, 860, 0);
-    veilGradient.addColorStop(0, "rgba(0, 0, 0, 1)");
-    veilGradient.addColorStop(0.62, "rgba(0, 0, 0, 1)");
-    veilGradient.addColorStop(1, "rgba(0, 0, 0, 0)");
-    veilCtx.fillStyle = veilGradient;
-    veilCtx.fillRect(0, 0, WIDTH, HEIGHT);
-    ctx.drawImage(veil, 0, 0);
+  const layout = input.layout ?? "close";
+  const accent = extractLogoAccent(logo);
+  let textStartY = 196;
+
+  if (layout === "editorial") {
+    // Painel sólido com corte diagonal: cara de peça editorial, texto
+    // sempre legível e produto livre do lado direito.
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(600, 0);
+    ctx.lineTo(500, HEIGHT);
+    ctx.lineTo(0, HEIGHT);
+    ctx.closePath();
+    const panel = ctx.createLinearGradient(0, 0, 600, HEIGHT);
+    panel.addColorStop(0, "rgba(8, 12, 24, 0.94)");
+    panel.addColorStop(1, "rgba(8, 12, 24, 0.86)");
+    ctx.fillStyle = panel;
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(600, 0);
+    ctx.lineTo(500, HEIGHT);
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    // Véu desfocado no lado do texto: além de dar leitura, apaga qualquer
+    // letra que o modelo teime em desenhar na cena.
+    const veil = document.createElement("canvas");
+    veil.width = WIDTH;
+    veil.height = HEIGHT;
+    const veilCtx = veil.getContext("2d");
+    if (veilCtx) {
+      veilCtx.filter = "blur(18px) brightness(0.42)";
+      drawCover(veilCtx, scene, WIDTH, HEIGHT);
+      veilCtx.filter = "none";
+      veilCtx.globalCompositeOperation = "destination-in";
+      const veilGradient =
+        layout === "lifestyle"
+          ? veilCtx.createLinearGradient(0, 300, 0, HEIGHT)
+          : veilCtx.createLinearGradient(0, 0, 860, 0);
+      veilGradient.addColorStop(0, layout === "lifestyle" ? "rgba(0, 0, 0, 0)" : "rgba(0, 0, 0, 1)");
+      veilGradient.addColorStop(0.62, "rgba(0, 0, 0, 1)");
+      veilGradient.addColorStop(1, layout === "lifestyle" ? "rgba(0, 0, 0, 1)" : "rgba(0, 0, 0, 0)");
+      veilCtx.fillStyle = veilGradient;
+      veilCtx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.drawImage(veil, 0, 0);
+    }
+
+    if (layout === "lifestyle") {
+      const bottomGradient = ctx.createLinearGradient(0, 280, 0, HEIGHT);
+      bottomGradient.addColorStop(0, "rgba(2, 8, 23, 0)");
+      bottomGradient.addColorStop(0.55, "rgba(2, 8, 23, 0.55)");
+      bottomGradient.addColorStop(1, "rgba(2, 8, 23, 0.88)");
+      ctx.fillStyle = bottomGradient;
+      ctx.fillRect(0, 280, WIDTH, HEIGHT - 280);
+      textStartY = 392;
+    } else {
+      const gradient = ctx.createLinearGradient(0, 0, 820, 0);
+      gradient.addColorStop(0, "rgba(2, 8, 23, 0.72)");
+      gradient.addColorStop(0.58, "rgba(2, 8, 23, 0.52)");
+      gradient.addColorStop(0.82, "rgba(2, 8, 23, 0.14)");
+      gradient.addColorStop(1, "rgba(2, 8, 23, 0)");
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      const bottomGradient = ctx.createLinearGradient(0, 470, 0, HEIGHT);
+      bottomGradient.addColorStop(0, "rgba(2, 8, 23, 0)");
+      bottomGradient.addColorStop(1, "rgba(2, 8, 23, 0.38)");
+      ctx.fillStyle = bottomGradient;
+      ctx.fillRect(0, 470, WIDTH, HEIGHT - 470);
+    }
   }
 
-  const gradient = ctx.createLinearGradient(0, 0, 820, 0);
-  gradient.addColorStop(0, "rgba(2, 8, 23, 0.72)");
-  gradient.addColorStop(0.58, "rgba(2, 8, 23, 0.52)");
-  gradient.addColorStop(0.82, "rgba(2, 8, 23, 0.14)");
-  gradient.addColorStop(1, "rgba(2, 8, 23, 0)");
-  ctx.fillStyle = gradient;
+  // Acabamento: vinheta suave nas bordas.
+  const vignette = ctx.createRadialGradient(640, 360, 420, 640, 360, 860);
+  vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
+  vignette.addColorStop(1, "rgba(0, 0, 0, 0.28)");
+  ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-  const bottomGradient = ctx.createLinearGradient(0, 470, 0, HEIGHT);
-  bottomGradient.addColorStop(0, "rgba(2, 8, 23, 0)");
-  bottomGradient.addColorStop(1, "rgba(2, 8, 23, 0.38)");
-  ctx.fillStyle = bottomGradient;
-  ctx.fillRect(0, 470, WIDTH, HEIGHT - 470);
-
-  let y = 196;
+  let y = textStartY;
   if (logo && logo.naturalWidth > 0 && logo.naturalHeight > 0) {
     const maxLogoWidth = 190;
     const maxLogoHeight = 92;
@@ -183,10 +295,10 @@ export async function composeBannerImage(
     ctx.fill();
     ctx.restore();
     ctx.drawImage(logo, TEXT_X + 14, 54, logoWidth, logoHeight);
-    y = Math.max(y, 42 + cardHeight + 58);
+    if (layout !== "lifestyle") y = Math.max(y, 42 + cardHeight + 58);
   }
 
-  ctx.fillStyle = "#22d3ee";
+  ctx.fillStyle = accent;
   ctx.fillRect(TEXT_X, y - 42, 72, 7);
 
   ctx.textBaseline = "alphabetic";
@@ -201,9 +313,9 @@ export async function composeBannerImage(
       let size = block.text.length <= 20 ? 68 : block.text.length <= 32 ? 58 : 50;
       let lines: string[] = [];
       while (size >= 40) {
-        ctx.font = `800 ${size}px Arial, Helvetica, sans-serif`;
+        ctx.font = `900 ${size}px ${FONT_FAMILY}`;
         lines = wrapBannerText(
-          block.text,
+          block.text.toUpperCase(),
           TEXT_WIDTH,
           (value) => ctx.measureText(value).width,
           3,
@@ -230,12 +342,12 @@ export async function composeBannerImage(
       ctx.shadowColor = "rgba(0, 0, 0, 0.32)";
       ctx.shadowBlur = 16;
       ctx.shadowOffsetY = 5;
-      ctx.fillStyle = "#22d3ee";
+      ctx.fillStyle = accent;
       roundedRect(ctx, TEXT_X, y, pillWidth, pillHeight, 22);
       ctx.fill();
       ctx.restore();
-      ctx.fillStyle = "#082f3a";
-      ctx.font = `800 ${size}px Arial, Helvetica, sans-serif`;
+      ctx.fillStyle = accentTextColor(accent);
+      ctx.font = `800 ${size}px ${FONT_FAMILY}`;
       ctx.fillText(block.text, TEXT_X + 26, y + pillHeight - 22);
       y += pillHeight + 30;
       continue;
@@ -244,7 +356,7 @@ export async function composeBannerImage(
     let size = 34;
     let lines: string[] = [];
     while (size >= 26) {
-      ctx.font = `650 ${size}px Arial, Helvetica, sans-serif`;
+      ctx.font = `650 ${size}px ${FONT_FAMILY}`;
       lines = wrapBannerText(
         block.text,
         TEXT_WIDTH,

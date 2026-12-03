@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildDescribeArtDirections,
   buildDescribeFallbackPrompt,
   buildDescribeScenePrompt,
   DESCRIBE_GENERIC_ERROR,
@@ -238,5 +239,19 @@ describe("correções do teste do Boteco", () => {
     expect(scene).toContain("Produto principal obrigatório");
     expect(scene).toContain("Arroz Carreteiro");
     expect(scene).toContain("Não reproduza nenhuma logo");
+  });
+});
+
+describe("buildDescribeArtDirections", () => {
+  it("gera 3 conceitos distintos com o mesmo produto", () => {
+    const directions = buildDescribeArtDirections({
+      product: "Arroz Carreteiro",
+      genericScene: "salão genérico de restaurante",
+    });
+    expect(directions.map((d) => d.id)).toEqual(["close", "lifestyle", "editorial"]);
+    expect(new Set(directions.map((d) => d.direction)).size).toBe(3);
+    for (const direction of directions) {
+      expect(direction.direction).toContain("Arroz Carreteiro");
+    }
   });
 });

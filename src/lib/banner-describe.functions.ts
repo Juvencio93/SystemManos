@@ -10,6 +10,7 @@ import {
   DESCRIBE_MAX_ATTACHMENTS,
   DESCRIBE_MAX_ATTACHMENT_CHARS,
   DESCRIBE_QUOTA_EXHAUSTED_MESSAGE,
+  buildDescribeArtDirections,
   buildDescribeFallbackPrompt,
   buildDescribeScenePrompt,
   describeAttachmentsToPrune,
@@ -536,26 +537,55 @@ export const generateBannerImage = createServerFn({ method: "POST" })
           parts.imagePrompt,
           fallbackOverlay,
         );
+        const product =
+          requiredFacts.items.filter(Boolean).join(", ") ||
+          requiredFacts.subject ||
+          data.description;
         const scenePrompt = buildDescribeScenePrompt(
           parts.imagePrompt,
           genericScene,
           companyName,
-          requiredFacts.items.filter(Boolean).join(", ") ||
-            requiredFacts.subject,
+          product,
         );
-        const scene = await generateCloudflareScene({
-          prompt: scenePrompt,
-          references: decodedAttachments.map((decoded) => ({
-            mimeType: decoded.mimeType,
-            bytes: decoded.bytes,
-          })),
+        const references = decodedAttachments.map((decoded) => ({
+          mimeType: decoded.mimeType,
+          bytes: decoded.bytes,
+        }));
+        // 3 opções com direção de arte distinta, em paralelo. A cota
+        // debita uma vez só, se pelo menos uma cena sair.
+        const directions = buildDescribeArtDirections({
+          product,
+          genericScene,
         });
-        if (scene.ok) {
+        const scenes = await Promise.all(
+          directions.map(async (direction) => ({
+            direction,
+            scene: await generateCloudflareScene({
+              prompt: `${scenePrompt} ${direction.direction}`,
+              references,
+            }),
+          })),
+        );
+        const options = scenes
+          .filter(({ scene }) => scene.ok)
+          .map(({ direction, scene }) =>
+            scene.ok
+              ? {
+                  id: direction.id,
+                  label: direction.label,
+                  sceneDataUrl: `data:${scene.mimeType};base64,${scene.data}`,
+                }
+              : null,
+          )
+          .filter((option): option is NonNullable<typeof option> =>
+            Boolean(option),
+          );
+        if (options.length > 0) {
           await debitQuota();
           return {
             success: true as const,
             kind: "composition" as const,
-            sceneDataUrl: `data:${scene.mimeType};base64,${scene.data}`,
+            options,
             overlayTexts,
             logoDataUrl:
               logoBytes && logoBytes.data.length <= 1_500_000
@@ -565,9 +595,13 @@ export const generateBannerImage = createServerFn({ method: "POST" })
             quota: successQuota(),
           };
         }
-        const label = describeFailureLabel(scene.kind, scene.status);
+        const firstFailure = scenes.find(({ scene }) => !scene.ok)?.scene;
+        const label =
+          firstFailure && !firstFailure.ok
+            ? describeFailureLabel(firstFailure.kind, firstFailure.status)
+            : "Cloudflare: falha na cena";
         providerFailures.push(label);
-        console.warn("[BannerDescribe] Cloudflare scene failed, trying Gemini", {
+        console.warn("[BannerDescribe] Cloudflare scenes failed, trying Gemini", {
           requestId,
           label,
         });
