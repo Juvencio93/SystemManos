@@ -3,22 +3,18 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   ArrowRight,
   ArrowUp,
-  Beer,
   Check,
   CheckCircle2,
-  Croissant,
   Database,
   Gauge,
   Handshake,
   Lock,
   Megaphone,
   MessageCircle,
-  PartyPopper,
   PlugZap,
   RotateCcw,
   Scale,
   ShieldCheck,
-  Store,
   Tag,
   Timer,
   UserPlus,
@@ -35,6 +31,7 @@ import {
 import { openPreSaleChat, PreSaleForm } from "@/components/app/pre-sale-form";
 import { CookieBanner } from "@/components/app/cookie-banner";
 import { DashboardDemo } from "@/components/app/dashboard-demo";
+import { LandingSegmentsCalculator } from "@/components/app/landing-segments-calculator";
 import { WifiVisitantesDemo } from "@/components/app/wifi-visitantes-demo";
 import { isFrameDocumentReady } from "@/lib/iframe-ready";
 
@@ -202,29 +199,6 @@ const STEPS = [
     num: "04",
     title: "Seu Wi-Fi continua trabalhando",
     body: "Em vez de cada visita terminar quando o cliente sai pela porta, você passa a ter uma oportunidade de continuar o relacionamento.",
-  },
-];
-
-const SEGMENTOS = [
-  {
-    Icon: Beer,
-    title: "Bares",
-    body: "Happy hour lotado com campanha no Wi-Fi.",
-  },
-  {
-    Icon: Croissant,
-    title: "Padarias",
-    body: "Cliente do café da manhã vira cliente do almoço.",
-  },
-  {
-    Icon: PartyPopper,
-    title: "Eventos",
-    body: "Muitas conexões em um só dia.",
-  },
-  {
-    Icon: Store,
-    title: "Lojas",
-    body: "Quem entra na loja entra na sua base.",
   },
 ];
 
@@ -869,6 +843,8 @@ function SalesHomePage() {
         </div>
       </section>
 
+      <LandingSegmentsCalculator />
+
       <section id="equipamento" className="scroll-mt-20 border-y border-white/[.07] bg-[#070D13]">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
@@ -1090,38 +1066,6 @@ function SalesHomePage() {
               breve): os envios são cobrados pela Meta diretamente no cartão do cliente, por
               mensagem (valor definido pela Meta e pode mudar). A ManosTech não cobra por mensagem
               enviada.
-            </p>
-          </ScrollReveal>
-        </div>
-      </section>
-
-      <section className="border-y border-white/[.07] bg-[#070D13]">
-        <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
-          <ScrollReveal>
-            <p className="text-xs font-semibold text-slate-400">Para quem é</p>
-            <h2 className="mt-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
-              Feito para o seu tipo de negócio
-            </h2>
-          </ScrollReveal>
-          <div className="mt-10 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {SEGMENTOS.map(({ Icon, title, body }, index) => (
-              <ScrollReveal key={title} className="h-full" delay={(index % 4) * 80}>
-                <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 transition-colors duration-200 hover:border-cyan-400/40 sm:p-6">
-                  <span
-                    className="flex size-12 items-center justify-center rounded-xl bg-cyan-400/10 text-cyan-400"
-                    aria-hidden="true"
-                  >
-                    <Icon className="size-6" />
-                  </span>
-                  <h3 className="mt-4 font-semibold">{title}</h3>
-                  <p className="mt-2 text-sm leading-6 text-slate-400">{body}</p>
-                </article>
-              </ScrollReveal>
-            ))}
-          </div>
-          <ScrollReveal>
-            <p className="mt-8 text-center text-base font-semibold leading-7 text-slate-200">
-              E para qualquer empresa que disponibilize Wi-Fi aos seus clientes.
             </p>
           </ScrollReveal>
         </div>
