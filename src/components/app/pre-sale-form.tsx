@@ -5,8 +5,19 @@ import { completePreSale, savePreSalePartial } from "@/lib/pre-sales.functions";
 
 const OPEN_PRE_SALE_EVENT = "manostech:open-pre-sale";
 
-export function openPreSaleChat() {
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(OPEN_PRE_SALE_EVENT));
+export interface PreSaleChatContext {
+  summary?: string | undefined;
+}
+
+export function openPreSaleChat(context?: PreSaleChatContext | unknown) {
+  if (typeof window === "undefined") return;
+  const summary =
+    context && typeof context === "object" && "summary" in context
+      ? (context as PreSaleChatContext).summary
+      : undefined;
+  window.dispatchEvent(
+    new CustomEvent<PreSaleChatContext>(OPEN_PRE_SALE_EVENT, { detail: { summary } }),
+  );
 }
 
 type Answers = {
@@ -157,7 +168,14 @@ export function PreSaleForm() {
   const lastStep = step === screens.length;
 
   useEffect(() => {
-    const handleOpen = () => setOpen(true);
+    const handleOpen = (event: Event) => {
+      const summary = (event as CustomEvent<PreSaleChatContext>).detail?.["summary"]?.trim();
+      if (summary) {
+        setAnswers((current) => (current.summary ? current : { ...current, summary }));
+        setDrafts((current) => (current["summary"] ? current : { ...current, summary }));
+      }
+      setOpen(true);
+    };
     window.addEventListener(OPEN_PRE_SALE_EVENT, handleOpen);
     return () => window.removeEventListener(OPEN_PRE_SALE_EVENT, handleOpen);
   }, []);
