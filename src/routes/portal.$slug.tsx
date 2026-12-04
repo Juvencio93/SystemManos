@@ -103,16 +103,21 @@ function PortalShell({
   children,
   maxWidth = "460px",
   appearance = defaultPortalAppearance,
+  // Centraliza o conteúdo na vertical: a tela de sucesso é bem mais curta
+  // que o formulário — sem isso ela ficava colada no topo com um grande
+  // vazio escuro embaixo (o "espaço em preto" depois do envio).
+  centerContent = false,
 }: {
   children: React.ReactNode;
   maxWidth?: string;
   appearance?: PortalAppearance;
+  centerContent?: boolean;
 }) {
   const theme = portalTheme(appearance);
 
   return (
     <div
-      className={`relative flex min-h-[100svh] flex-col items-center overflow-x-hidden text-foreground antialiased ${theme.typography.fontClass} ${theme.typography.shellPadClass} ${theme.typography.shellAlignClass} ${theme.rootClass}`}
+      className={`relative flex min-h-[100svh] flex-col items-center overflow-x-hidden text-foreground antialiased ${theme.typography.fontClass} ${theme.typography.shellPadClass} ${theme.typography.shellAlignClass} ${theme.rootClass} ${centerContent ? "justify-center" : ""}`}
       style={theme.rootStyle}
     >
       <div
@@ -893,11 +898,10 @@ function PortalPage() {
         urls={portal.bannerUrls}
         alt={`Banner de ${portal.companyName}`}
         appearance={portal.appearance}
-        // Demonstração (slugs demo da landing, autoplay=1): o vídeo do banner
-        // é renderizado como no portal real (decisão do Gabriel, 06/11) — o
-        // mockup volta a baixar o .mp4. O formulário continua aparecendo rápido
-        // porque o overlay "Carregando portal…" some no readyState interactive
-        // (PR #189), não no onLoad — o download do vídeo não trava o início.
+        // Demonstração (slugs demo da landing, autoplay=1): o slide de vídeo
+        // mostra só a foto de capa — o .mp4 (4MB no Boteco) não é baixado.
+        // No portal real o vídeo toca normalmente, com a foto de capa por
+        // baixo até o primeiro quadro chegar.
         demoMode={slug === "demo-efraim" || slug === "demo-barao"}
       />
     ) : null;
@@ -1480,8 +1484,17 @@ function PortalSuccess({
 
   const theme = portalTheme(portal.appearance);
 
+  // O formulário (alto) some e entra a tela de sucesso (curta): a altura
+  // do documento encolhe e a rolagem volta para o topo de repente — o
+  // "sobe a tela" depois das caixas de seleção. Leva a vista para o topo
+  // de propósito, na montagem, e o conteúdo centralizado (centerContent)
+  // ocupa a tela sem vazio escuro embaixo.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, []);
+
   return (
-    <PortalShell appearance={portal.appearance}>
+    <PortalShell appearance={portal.appearance} centerContent>
       <Card className={`overflow-hidden ${theme.cardClass}`} style={theme.cardStyle}>
         <CardContent className="space-y-6 p-10 text-center">
           {hasOffer && offerSecondsLeft > 0 && (
