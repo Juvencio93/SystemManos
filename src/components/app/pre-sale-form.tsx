@@ -130,9 +130,16 @@ const TOTAL_STEPS = screens.length + 1;
 
 const SUMMARY_SUGGESTIONS = ["Salão + área externa", "Só salão", "Vários ambientes"];
 
-const WHATSAPP_URL = `https://wa.me/5547997049730?text=${encodeURIComponent(
-  "Olá! Quero saber como o ManosTech System pode funcionar no meu negócio.",
-)}`;
+function buildWhatsAppUrl(answers: Answers) {
+  const lines = [
+    "Olá! Preenchi o formulário no site e quero falar sobre o ManosTech System.",
+    answers.companyName ? `Empresa: ${answers.companyName}` : "",
+    answers.contactName ? `Nome: ${answers.contactName}` : "",
+    answers.city ? `Cidade: ${answers.city}` : "",
+    answers.summary ? `Resumo: ${answers.summary}` : "",
+  ].filter(Boolean);
+  return `https://wa.me/5547997049730?text=${encodeURIComponent(lines.join("\n"))}`;
+}
 
 const composerInputClass =
   "w-full bg-transparent py-1 text-sm text-white outline-none placeholder:text-slate-500";
@@ -422,7 +429,16 @@ export function PreSaleForm() {
                   <CheckCircle2 className="size-4" />
                 </span>
                 <div className="max-w-[88%] rounded-2xl rounded-bl-md border border-emerald-300/15 bg-emerald-300/[.08] px-3.5 py-3 text-sm leading-6 text-emerald-50">
-                  Pronto! Sua solicitação chegou para a equipe Manos Tech. Vamos analisar o que você contou e entrar em contato. Obrigado pela conversa! ✨
+                  Pronto! Sua solicitação chegou para a equipe Manos Tech. Agora continue a conversa no WhatsApp.
+                  <a
+                    href={buildWhatsAppUrl(answers)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#128C4B] px-4 text-sm font-bold text-white transition hover:bg-[#16a34a]"
+                  >
+                    <MessageCircle className="size-5" aria-hidden="true" />
+                    Continuar no WhatsApp
+                  </a>
                   <button
                     type="button"
                     onClick={resetConversation}
@@ -448,7 +464,7 @@ export function PreSaleForm() {
                     ) : null}
                     <button type="submit" disabled={busy || !consent} className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-cyan-400 px-4 text-sm font-bold text-slate-950 transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-50">
                       {busy ? <LoaderCircle className="size-4 animate-spin" /> : <Send className="size-4" />}
-                      {busy ? "Enviando…" : "Enviar solicitação"}
+                      {busy ? "Enviando…" : "Enviar e ir para o WhatsApp"}
                     </button>
                   </div>
                   <div className="mt-2 flex min-h-5 items-center justify-between gap-3">
@@ -530,9 +546,6 @@ export function PreSaleForm() {
                   </div>
                 </>
               ) : null}
-              <a href={WHATSAPP_URL} target="_blank" rel="noreferrer" className="mt-1 block text-center text-xs font-semibold text-cyan-200 transition hover:text-white">
-                Prefiro falar direto no WhatsApp →
-              </a>
               {error ? <p role="alert" className="mt-2 rounded-lg border border-rose-400/20 bg-rose-400/[.06] px-3 py-2 text-xs text-rose-200">{error}</p> : null}
               <p className="mt-2 text-center text-[10px] leading-4 text-slate-500">
                 Seus dados serão usados somente para responder a esta solicitação. Não há contratação nem cobrança pelo envio.

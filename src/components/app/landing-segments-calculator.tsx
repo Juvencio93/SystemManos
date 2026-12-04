@@ -75,7 +75,7 @@ function CalculatorControl({
           <label htmlFor={id} className="text-[15px] font-bold text-white">
             {label}
           </label>
-          <p className="mt-1 text-[13px] leading-5 text-slate-500">{helper}</p>
+          <p className="mt-1 text-[13px] leading-5 text-slate-400">{helper}</p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-cyan-400/25 bg-cyan-400/10 py-1 pl-3 pr-2.5 focus-within:border-cyan-300/60">
           <input
@@ -104,7 +104,7 @@ function CalculatorControl({
         className="landing-calculator-range mt-4 h-2 w-full cursor-pointer appearance-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 focus-visible:ring-offset-4 focus-visible:ring-offset-[#0B1118]"
         style={{ background: rangeBackground(value, min, max) }}
       />
-      <div className="mt-2 flex justify-between text-xs tabular-nums text-slate-500">
+      <div className="mt-2 flex justify-between text-xs tabular-nums text-slate-400">
         <span>{minLabel}</span>
         <span>{maxLabel}</span>
       </div>
@@ -183,7 +183,7 @@ export function LandingSegmentsCalculator() {
   return (
     <section
       id="calculadora"
-      className="relative scroll-mt-20 overflow-hidden border-y border-white/[.07] bg-[#070D13]"
+      className="relative scroll-mt-32 overflow-hidden border-y border-white/[.07] bg-[#070D13]"
       style={sectionStyle}
       aria-labelledby="calculadora-title"
     >
@@ -295,7 +295,7 @@ export function LandingSegmentsCalculator() {
                       >
                         Clientes que conectam no Wi-Fi
                       </label>
-                      <p className="mt-1 text-[13px] leading-5 text-slate-500">
+                      <p className="mt-1 text-[13px] leading-5 text-slate-400">
                         Comece pelo cenário provável e ajuste para a sua realidade.
                       </p>
                     </div>
@@ -338,7 +338,7 @@ export function LandingSegmentsCalculator() {
                     className="landing-calculator-range mt-5 h-2 w-full cursor-pointer appearance-none rounded-full outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 focus-visible:ring-offset-4 focus-visible:ring-offset-[#0B1118]"
                     style={{ background: rangeBackground(adhesion, 10, 50) }}
                   />
-                  <div className="mt-2 flex justify-between text-xs text-slate-500">
+                  <div className="mt-2 flex justify-between text-xs text-slate-400">
                     <span>10% conservador</span>
                     <span>50% movimento forte</span>
                   </div>
@@ -387,7 +387,7 @@ export function LandingSegmentsCalculator() {
                     <strong className="block text-lg tabular-nums text-white sm:text-xl">
                       {value}
                     </strong>
-                    <span className="mt-1 block text-[11px] font-semibold leading-4 text-slate-500">
+                    <span className="mt-1 block text-[11px] font-semibold leading-4 text-slate-400">
                       {label}
                     </span>
                   </div>
@@ -452,7 +452,7 @@ export function LandingSegmentsCalculator() {
               <p className="mt-3 text-center text-[12.5px] text-slate-400">
                 14 dias grátis · sem cartão · cancele quando quiser
               </p>
-              <p className="mt-4 text-[12.5px] leading-5 text-slate-500">
+              <p className="mt-4 text-[12.5px] leading-5 text-slate-400">
                 Estimativa ilustrativa. O resultado real depende do movimento, da oferta e de
                 quantos clientes conectam. Parte dos contatos pode ser de clientes repetidos.
               </p>
