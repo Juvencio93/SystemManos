@@ -36,6 +36,7 @@ import { defaultPortalAppearance, type PortalAppearance, type PortalVisualStyle 
 import { portalTheme } from "@/lib/portal-theme";
 import { portalLayoutFor, portalLayoutMaxWidth } from "@/components/app/portal/portal-layouts";
 import { getMarketingPortalSourceSlug } from "@/lib/marketing-portal-demo";
+import { nearestScrollTarget } from "@/lib/scroll-into-view";
 import {
   PrivacyCenterContactContent,
   PrivacyCenterHowToContent,
@@ -117,7 +118,12 @@ function PortalShell({
 
   return (
     <div
-      className={`relative flex min-h-[100svh] flex-col items-center overflow-x-hidden text-foreground antialiased ${theme.typography.fontClass} ${theme.typography.shellPadClass} ${theme.typography.shellAlignClass} ${theme.rootClass} ${centerContent ? "justify-center" : ""}`}
+      // overflow-x-clip (NÃO hidden): o botão Conectar é `max-sm:sticky
+      // bottom-2` por desenho — tem que fixar embaixo da tela no celular.
+      // overflow hidden/auto no shell vira o contêiner de rolagem do sticky
+      // e o botão nunca fixa na viewport. `clip` corta o transbordo
+      // horizontal do mesmo jeito, sem criar contêiner de rolagem.
+      className={`relative flex min-h-[100svh] flex-col items-center overflow-x-clip text-foreground antialiased ${theme.typography.fontClass} ${theme.typography.shellPadClass} ${theme.typography.shellAlignClass} ${theme.rootClass} ${centerContent ? "justify-center" : ""}`}
       style={theme.rootStyle}
     >
       <div
@@ -372,12 +378,35 @@ function PortalPage() {
   // do usuário para cima enquanto ele está lá embaixo no painel.
   // window.scrollTo rola SOMENTE o documento do iframe — a página-mãe
   // nunca se mexe. Em portal aberto sozinho o comportamento é idêntico.
-  const scrollIntoViewLocal = (element: HTMLElement | null) => {
+  //
+  // Rolagem MÍNIMA ("nearest"), nunca centralizada: centralizar o botão
+  // Conectar — último elemento do formulário — rolava o documento até o
+  // fim e o botão parava no meio da tela, com um vão preto embaixo (só o
+  // rodapé pequeno existe abaixo dele). "Nearest" rola só o necessário e
+  // o botão fica na posição padrão, embaixo na tela. Ver
+  // src/lib/scroll-into-view.ts.
+  // `reserveStickyButton`: no celular o botão Conectar é `max-sm:sticky
+  // bottom-2` e ocupa a base da tela — um campo rolado para a base ficaria
+  // escondido atrás dele. Com a reserva (72px = 56 do botão + 8 do bottom-2
+  // + 8 de folga) o campo para acima do botão. NUNCA passar para o próprio
+  // botão: ele É a barra fixa e tem que ficar embaixo. Só existe abaixo de
+  // 640px (o breakpoint `sm` do Tailwind, igual ao `max-sm:sticky`).
+  const scrollIntoViewLocal = (
+    element: HTMLElement | null,
+    options?: { reserveStickyButton?: boolean },
+  ) => {
     if (!element) return;
     const rect = element.getBoundingClientRect();
-    const targetY =
-      window.scrollY + rect.top + rect.height / 2 - window.innerHeight / 2;
-    window.scrollTo({ top: targetY, behavior: "smooth" });
+    const target = nearestScrollTarget({
+      elementTop: rect.top,
+      elementBottom: rect.bottom,
+      scrollY: window.scrollY,
+      viewportHeight: window.innerHeight,
+      bottomReserve:
+        options?.reserveStickyButton && window.innerWidth < 640 ? 72 : 0,
+    });
+    if (target === null) return;
+    window.scrollTo({ top: target, behavior: "smooth" });
   };
 
   // Demonstração (autoplay=1): o portal vive num iframe na landing e a
@@ -410,14 +439,24 @@ function PortalPage() {
     // Rolagem ANCORADA no conteúdo: só avança quando o elemento fica
     // visível de verdade na tela (em vez de chutar um tempo fixo, que
     // quebra o ritmo toda vez que o formulário muda de tamanho).
-    const scrollToVisible = (element: HTMLElement | null): Promise<void> =>
+    const scrollToVisible = (
+      element: HTMLElement | null,
+      options?: { reserveStickyButton?: boolean },
+    ): Promise<void> =>
       new Promise((resolve) => {
         if (!element) {
           resolve();
           return;
         }
         const rect = element.getBoundingClientRect();
-        if (rect.top >= 0 && rect.bottom <= window.innerHeight) {
+        // Com a reserva, "visível" termina acima do botão fixo — um campo
+        // atrás do botão (base ≤ altura da tela, mas > 756px) NÃO está
+        // visível e precisa rolar.
+        const visibleBottom =
+          options?.reserveStickyButton && window.innerWidth < 640
+            ? window.innerHeight - 72
+            : window.innerHeight;
+        if (rect.top >= 0 && rect.bottom <= visibleBottom) {
           resolve();
           return;
         }
@@ -435,7 +474,7 @@ function PortalPage() {
           { threshold: 0.5 },
         );
         observer.observe(element);
-        scrollIntoViewLocal(element);
+        scrollIntoViewLocal(element, options);
         // Rede de segurança: a demo nunca trava se o observer não disparar
         window.setTimeout(finish, 2500);
       });
@@ -447,7 +486,9 @@ function PortalPage() {
         // vídeo e o banner antes de dar tempo de vê-los. A rolagem da
         // demonstração só começa no WhatsApp (e segue nos campos abaixo).
         if (field !== "fullName") {
-          await scrollToVisible(document.getElementById(field));
+          await scrollToVisible(document.getElementById(field), {
+            reserveStickyButton: true,
+          });
           if (cancelled) return;
           await pause(350);
         }
@@ -462,14 +503,14 @@ function PortalPage() {
       // Verificação de idade: a demonstração responde "18 anos ou mais"
       // antes do consentimento, como um visitante adulto faria.
       const ageAdult = document.getElementById("ageGroup-adult") as HTMLInputElement | null;
-      await scrollToVisible(ageAdult);
+      await scrollToVisible(ageAdult, { reserveStickyButton: true });
       if (cancelled) return;
       await pause(350);
       if (ageAdult && !ageAdult.checked) ageAdult.click();
       await pause(500);
       if (cancelled) return;
       const consent = document.getElementById("consent") as HTMLInputElement | null;
-      await scrollToVisible(consent);
+      await scrollToVisible(consent, { reserveStickyButton: true });
       if (cancelled) return;
       await pause(350);
       if (consent && !consent.checked) consent.click();
@@ -478,7 +519,7 @@ function PortalPage() {
       // Opcional: a demonstração também mostra o clique em "quero receber
       // ofertas" — o simulado autoriza o marketing antes de enviar.
       const marketingConsent = document.getElementById("marketingConsent") as HTMLInputElement | null;
-      await scrollToVisible(marketingConsent);
+      await scrollToVisible(marketingConsent, { reserveStickyButton: true });
       if (cancelled) return;
       await pause(350);
       if (marketingConsent && !marketingConsent.checked) marketingConsent.click();
@@ -989,7 +1030,7 @@ function PortalPage() {
             window.requestAnimationFrame(() => {
               const element = document.getElementById(firstInvalid);
               if (!element) return;
-              scrollIntoViewLocal(element);
+              scrollIntoViewLocal(element, { reserveStickyButton: true });
               if (element instanceof HTMLInputElement && element.type !== "checkbox") {
                 element.focus({ preventScroll: true });
               }
