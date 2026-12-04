@@ -564,17 +564,18 @@ function SalesHomePage() {
             >
               Sou Parceiro
             </a>
-            <a
-              href={WHATSAPP_URL}
-              target="_blank"
-              rel="noreferrer"
-              aria-label="Falar no WhatsApp"
-              onClick={() => trackLandingCta("header_whatsapp")}
+            <button
+              type="button"
+              aria-label="Preencher formulário e falar no WhatsApp"
+              onClick={() => {
+                trackLandingCta("header_formulario_whatsapp");
+                openPreSaleChat();
+              }}
               className="inline-flex min-h-10 items-center justify-center gap-2 rounded-full border border-emerald-400/35 px-3 text-sm font-bold text-emerald-200 transition hover:bg-emerald-400 hover:text-slate-950 sm:px-4"
             >
               <MessageCircle className="size-4" aria-hidden="true" />
               <span className="hidden md:inline">Falar no WhatsApp</span>
-            </a>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -644,16 +645,17 @@ function SalesHomePage() {
                 >
                   Quero testar 14 dias grátis <ArrowRight className="size-4" />
                 </button>
-                <a
-                  href={WHATSAPP_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => trackLandingCta("hero_whatsapp")}
+                <button
+                  type="button"
+                  onClick={() => {
+                    trackLandingCta("hero_formulario_whatsapp");
+                    openPreSaleChat();
+                  }}
                   className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full border border-emerald-400/40 px-6 font-bold text-emerald-100 transition hover:bg-emerald-400 hover:text-slate-950"
                 >
                   <MessageCircle className="size-5" aria-hidden="true" />
-                  Falar no WhatsApp
-                </a>
+                  Preencher e falar no WhatsApp
+                </button>
               </div>
               <p className="mt-4 text-sm text-slate-300">
                 14 dias grátis · Instalação no mesmo dia · Sem cartão · Cancele quando quiser
@@ -1323,15 +1325,16 @@ function SalesHomePage() {
               >
                 Quero testar 14 dias grátis <ArrowRight className="size-4" />
               </button>
-              <a
-                href={WHATSAPP_URL}
-                onClick={() => trackLandingCta("cta_final_whatsapp")}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
+                onClick={() => {
+                  trackLandingCta("cta_final_formulario_whatsapp");
+                  openPreSaleChat();
+                }}
                 className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full border border-white/15 px-6 font-semibold text-white transition hover:border-white/35"
               >
-                Falar no WhatsApp <ArrowRight className="size-4" />
-              </a>
+                Preencher e falar no WhatsApp <ArrowRight className="size-4" />
+              </button>
             </div>
           </ScrollReveal>
         </div>
