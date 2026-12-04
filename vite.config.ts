@@ -103,6 +103,28 @@ export default defineConfig({
       build: {
         rolldownOptions: {
           output: {
+            // Gráficos só entram quando uma tela que usa gráfico carrega.
+            // Sem isto, o chunk compartilhado da landing executava o
+            // Recharts inteiro já na abertura da página pública.
+            codeSplitting: {
+              groups: [
+                {
+                  name: "vendor-react",
+                  test: /node_modules[\/\\](react|react-dom|scheduler)[\/\\]/,
+                  priority: 30,
+                },
+                {
+                  name: "vendor-utils",
+                  test: /node_modules[\/\\](clsx|tailwind-merge|class-variance-authority)[\/\\]/,
+                  priority: 20,
+                },
+                {
+                  name: "vendor-charts",
+                  test: /node_modules[\/\\](recharts|d3-[^/\\]+|victory-vendor|internmap|robust-predicates)[\/\\]/,
+                  priority: 10,
+                },
+              ],
+            },
             minify: {
               compress: { dropConsole: true, dropDebugger: true },
             },

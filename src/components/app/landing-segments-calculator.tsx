@@ -1,6 +1,6 @@
 import { ArrowRight, Beer, Croissant, RotateCcw, Store, Ticket } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { openPreSaleChat } from "@/components/app/pre-sale-form";
+import { openPreSaleChat } from "@/lib/pre-sale-chat";
 import {
   LANDING_ADHESION_SCENARIOS,
   LANDING_SEGMENTS,

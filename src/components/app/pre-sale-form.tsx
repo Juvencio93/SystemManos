@@ -2,23 +2,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { CheckCircle2, LoaderCircle, MessageCircle, Send, X } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { completePreSale, savePreSalePartial } from "@/lib/pre-sales.functions";
-
-const OPEN_PRE_SALE_EVENT = "manostech:open-pre-sale";
-
-export interface PreSaleChatContext {
-  summary?: string | undefined;
-}
-
-export function openPreSaleChat(context?: PreSaleChatContext | unknown) {
-  if (typeof window === "undefined") return;
-  const summary =
-    context && typeof context === "object" && "summary" in context
-      ? (context as PreSaleChatContext).summary
-      : undefined;
-  window.dispatchEvent(
-    new CustomEvent<PreSaleChatContext>(OPEN_PRE_SALE_EVENT, { detail: { summary } }),
-  );
-}
+import { OPEN_PRE_SALE_EVENT, type PreSaleChatContext } from "@/lib/pre-sale-chat";
 
 type Answers = {
   companyName: string;
@@ -156,14 +140,14 @@ function formatPhone(value: string) {
   return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
 }
 
-export function PreSaleForm() {
+export function PreSaleForm({ initialContext }: { initialContext?: PreSaleChatContext | undefined } = {}) {
   const savePartial = useServerFn(savePreSalePartial);
   const complete = useServerFn(completePreSale);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(initialContext));
   const [step, setStep] = useState(0);
-  const [answers, setAnswers] = useState<Answers>(emptyAnswers);
+  const [answers, setAnswers] = useState<Answers>(() => initialContext?.summary ? { ...emptyAnswers, summary: initialContext.summary } : emptyAnswers);
   const [replies, setReplies] = useState<Reply[]>([]);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [drafts, setDrafts] = useState<Record<string, string>>(() => initialContext?.summary ? { summary: initialContext.summary } : {});
   const [leadId, setLeadId] = useState("");
   const [consent, setConsent] = useState(false);
   const [busy, setBusy] = useState(false);
