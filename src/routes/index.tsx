@@ -21,17 +21,21 @@ import {
   Wifi,
 } from "lucide-react";
 import logo from "@/assets/manos-tech-logo-institutional.png";
+import { logoSmall } from "@/assets/manos-tech-logo-small";
 import {
   Accordion,
   AccordionContent,
   AccordionItem,
   AccordionTrigger,
 } from "@/components/ui/accordion";
-import { openPreSaleChat, PreSaleForm } from "@/components/app/pre-sale-form";
-import { CookieBanner } from "@/components/app/cookie-banner";
-import { DashboardDemo } from "@/components/app/dashboard-demo";
-import { LandingSegmentsCalculator } from "@/components/app/landing-segments-calculator";
-import { WifiVisitantesDemo } from "@/components/app/wifi-visitantes-demo";
+import {
+  DeferredCookieBanner,
+  DeferredDashboardDemo,
+  DeferredLandingSegmentsCalculator,
+  DeferredPreSaleForm,
+  DeferredWifiVisitantesDemo,
+} from "@/components/app/landing-deferred";
+import { openPreSaleChat } from "@/lib/pre-sale-chat";
 import { isFrameDocumentReady } from "@/lib/iframe-ready";
 
 const SOCIAL_IMAGE_URL = new URL(logo, "https://manostech-system.com.br").toString();
@@ -312,8 +316,10 @@ function ScaledPortalFrame({
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry?.isIntersecting) {
-          setStarted(true);
           observer.disconnect();
+          // A demonstração entra depois do primeiro conteúdo: o portal
+          // dentro do iframe não disputa CPU/rede com o hero no celular.
+          window.setTimeout(() => setStarted(true), 1500);
         }
       },
       // A phone viewport is taller than the browser viewport, so a higher
@@ -357,7 +363,7 @@ function ScaledPortalFrame({
         aria-hidden="true"
         className={`pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-[#05080F] transition-opacity duration-500 ${loaded ? "opacity-0" : "opacity-100"}`}
       >
-        <img src={logo} alt="" className="size-12 rounded-full object-contain" />
+        <img src={logoSmall} alt="" className="size-12 rounded-full object-contain" />
         <p className="text-xs font-semibold tracking-wide text-slate-400">Carregando portal…</p>
       </div>
     </div>
@@ -493,7 +499,6 @@ function MobileBotecoDemo({ loop = false }: { loop?: boolean }) {
           viewportWidth={390}
           viewportHeight={844}
           className="aspect-[390/844] rounded-[2.6rem]"
-          eager
         />
         <div
           className="pointer-events-none absolute bottom-2.5 left-1/2 z-20 h-1 w-[80px] -translate-x-1/2 rounded-full bg-white/60"
@@ -547,7 +552,7 @@ function SalesHomePage() {
             className="flex items-center gap-2 sm:gap-3"
           >
             <img
-              src={logo}
+              src={logoSmall}
               alt="Manos Tech"
               width={44}
               height={44}
@@ -773,7 +778,7 @@ function SalesHomePage() {
             </p>
           </ScrollReveal>
           <div className="mt-12">
-            <DashboardDemo />
+            <DeferredDashboardDemo />
           </div>
           <p className="mt-6 text-center text-xs text-slate-400">
             Exemplo: um dia típico de movimento. Dados de demonstração.
@@ -862,7 +867,7 @@ function SalesHomePage() {
           </div>
           <div className="mt-4">
             <ScrollReveal>
-              <WifiVisitantesDemo />
+              <DeferredWifiVisitantesDemo />
             </ScrollReveal>
           </div>
         </div>
@@ -902,7 +907,7 @@ function SalesHomePage() {
         </div>
       </section>
 
-      <LandingSegmentsCalculator />
+      <DeferredLandingSegmentsCalculator />
 
       <section id="equipamento" className="scroll-mt-32 border-y border-white/[.07] bg-[#070D13]">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
@@ -1326,14 +1331,14 @@ function SalesHomePage() {
         </button>
       ) : null}
 
-      <PreSaleForm />
+      <DeferredPreSaleForm />
 
-      <CookieBanner />
+      <DeferredCookieBanner />
 
       <ScrollReveal>
         <footer className="mx-auto flex max-w-7xl flex-col gap-4 px-5 py-8 text-xs text-slate-400 sm:px-8 md:flex-row md:items-center md:justify-between">
           <div className="flex items-center gap-3">
-            <img src={logo} alt="" className="size-8 rounded-full object-contain" />
+            <img src={logoSmall} alt="" className="size-8 rounded-full object-contain" />
             <span>© {new Date().getFullYear()} Manos Tech Solução em Marketing</span>
           </div>
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
