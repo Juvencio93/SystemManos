@@ -35,12 +35,12 @@ export function CookieBanner() {
     <div
       role="region"
       aria-label="Aviso de cookies"
-      className="fixed inset-x-0 bottom-0 z-50 px-4 pb-4"
+      className="fixed inset-x-0 bottom-0 z-50 px-3 pb-3 sm:px-4 sm:pb-4"
     >
-      <div className="mx-auto flex max-w-3xl flex-col gap-3 rounded-2xl border border-white/10 bg-slate-950/95 p-4 shadow-2xl backdrop-blur sm:flex-row sm:items-center">
-        <p className="flex-1 text-sm leading-6 text-slate-300">
-          Usamos apenas cookies necessários para o login e o Wi-Fi funcionar. Não usamos cookies
-          de análise nem de publicidade.{" "}
+      <div className="flex max-w-[calc(100%-76px)] flex-col sm:mx-auto sm:max-w-2xl gap-2.5 rounded-2xl border border-white/10 bg-slate-950/95 p-3 shadow-2xl backdrop-blur sm:flex-row sm:items-center sm:p-3.5">
+        <p className="flex-1 text-[13px] leading-5 text-slate-300">
+          Usamos apenas cookies necessários para o login e o Wi-Fi funcionar. Não usamos cookies de
+          análise nem de publicidade.{" "}
           <Link to="/cookies" className="text-cyan-300 underline underline-offset-2">
             Ver política de cookies
           </Link>
@@ -48,7 +48,7 @@ export function CookieBanner() {
         <button
           type="button"
           onClick={dismiss}
-          className="shrink-0 rounded-full bg-cyan-400 px-5 py-2 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
+          className="shrink-0 rounded-full bg-cyan-400 px-4 py-1.5 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-300"
         >
           Entendi
         </button>

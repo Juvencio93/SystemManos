@@ -19,7 +19,6 @@ import {
   Timer,
   UserPlus,
   Wifi,
-  X,
 } from "lucide-react";
 import logo from "@/assets/manos-tech-logo-institutional.png";
 import {
@@ -41,17 +40,27 @@ const WHATSAPP_URL = `https://wa.me/5547997049730?text=${encodeURIComponent(
   "Olá! Quero saber como o ManosTech System pode funcionar no meu negócio.",
 )}`;
 
+function trackLandingCta(cta: string) {
+  if (typeof window === "undefined") return;
+  const detail = { event: "landing_cta_click", cta, path: window.location.pathname };
+  window.dispatchEvent(new CustomEvent("manostech:landing-cta", { detail }));
+  const dataLayer = (window as Window & { dataLayer?: unknown[] }).dataLayer;
+  if (Array.isArray(dataLayer)) dataLayer.push(detail);
+}
+
 function ScrollReveal({
   children,
   className = "",
   delay = 0,
+  immediate = false,
 }: {
   children: ReactNode;
   className?: string;
   delay?: number;
+  immediate?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState(immediate);
   const [reducedMotion, setReducedMotion] = useState(false);
 
   useEffect(() => {
@@ -107,7 +116,7 @@ export const Route = createFileRoute("/")({
       {
         name: "description",
         content:
-          "Com a ManosTech System, o Wi-Fi do seu estabelecimento deixa de ser apenas um serviço gratuito e passa a ser uma ferramenta de relacionamento e vendas.",
+          "Teste 14 dias grátis: o Wi-Fi do seu negócio capta contatos de clientes, sem comprar equipamento e sem fidelidade. Instalação no mesmo dia.",
       },
       {
         property: "og:title",
@@ -116,7 +125,7 @@ export const Route = createFileRoute("/")({
       {
         property: "og:description",
         content:
-          "Conheça melhor quem visita seu negócio, transforme acessos em oportunidades e use essas informações para criar campanhas, fortalecer o relacionamento e trazer seus clientes de volta.",
+          "Teste 14 dias grátis e transforme o Wi-Fi do seu negócio em contatos de clientes para chamar de volta no WhatsApp.",
       },
       { property: "og:type", content: "website" },
       { property: "og:image", content: SOCIAL_IMAGE_URL },
@@ -129,6 +138,18 @@ export const Route = createFileRoute("/")({
 });
 
 const FAQ_ITEMS = [
+  {
+    q: "Quanto custa por mês?",
+    a: "Depende do tamanho do seu local. Você recebe a proposta sem compromisso e testa 14 dias grátis antes de pagar qualquer mensalidade.",
+  },
+  {
+    q: "Preciso comprar equipamento?",
+    a: "Não. O equipamento é nosso e fica com você enquanto for cliente. Se cancelar, a gente retira.",
+  },
+  {
+    q: "Posso cancelar quando quiser?",
+    a: "Sim. Sem multa e sem fidelidade.",
+  },
   {
     q: "Preciso entender de tecnologia para usar?",
     a: "Não. A ManosTech foi desenvolvida para ser utilizada por quem administra o negócio, e a implantação é acompanhada pela equipe.",
@@ -154,16 +175,8 @@ const FAQ_ITEMS = [
     a: "Você pode utilizar a base para criar ações de relacionamento e campanhas para pessoas que já tiveram contato com o seu estabelecimento.",
   },
   {
-    q: "Preciso comprar equipamento?",
-    a: "Não. É nosso, em comodato. Se cancelar, retiramos.",
-  },
-  {
     q: "Meu roteador serve?",
     a: "Talvez. Se for compatível, reaproveitamos. Se não, instalamos um nosso.",
-  },
-  {
-    q: "Quanto custa por mês?",
-    a: "Depende do tamanho do seu local. Você recebe a proposta sem compromisso e testa 14 dias grátis antes de pagar qualquer mensalidade.",
   },
   {
     q: "Quanto custa a instalação?",
@@ -172,10 +185,6 @@ const FAQ_ITEMS = [
   {
     q: "Como funcionam os disparos de WhatsApp?",
     a: "Em breve, no plano Profissional. Você conecta o seu WhatsApp e paga a Meta direto, por mensagem. Só enviamos para quem aceitou receber.",
-  },
-  {
-    q: "Posso cancelar quando quiser?",
-    a: "Sim. Sem multa e sem fidelidade.",
   },
 ];
 
@@ -421,7 +430,7 @@ function NotebookCheckinDemo() {
   // Loop disparado pelo sucesso (useDemoLoop): o portal avisa quando o
   // check-in chega na tela de sucesso e a demonstração recomeça 5s depois,
   // ciclo após ciclo, para sempre. Sem botão manual: só o loop automático
-  // (o botão "Reproduzir check-in fictício" bagunçava o ciclo automático).
+  // (o botão "Reproduzir entrada fictícia" bagunçava o ciclo automático).
   useDemoLoop({ demoSlug: "demo-efraim", enabled: true, resetKey: replay, onRestart: restart });
 
   return (
@@ -461,10 +470,22 @@ function MobileBotecoDemo({ loop = false }: { loop?: boolean }) {
   return (
     <div className="mx-auto w-full max-w-[340px] px-2">
       <div className="relative rounded-[2.9rem] border border-[#3a3d42] bg-[#17181a] p-[3px] shadow-[0_20px_50px_rgba(0,0,0,.5)] ring-1 ring-white/[0.06]">
-        <span className="absolute -left-[2px] top-28 h-14 w-[3px] rounded-l bg-[#2a2d31]" aria-hidden="true" />
-        <span className="absolute -right-[2px] top-36 h-20 w-[3px] rounded-r bg-[#2a2d31]" aria-hidden="true" />
-        <div className="pointer-events-none absolute left-1/2 top-2.5 z-20 flex h-[16px] w-[68px] -translate-x-1/2 items-center justify-end rounded-full bg-black pr-2" aria-hidden="true">
-          <span className="size-[6px] rounded-full bg-[#16202b] ring-1 ring-white/10" aria-hidden="true" />
+        <span
+          className="absolute -left-[2px] top-28 h-14 w-[3px] rounded-l bg-[#2a2d31]"
+          aria-hidden="true"
+        />
+        <span
+          className="absolute -right-[2px] top-36 h-20 w-[3px] rounded-r bg-[#2a2d31]"
+          aria-hidden="true"
+        />
+        <div
+          className="pointer-events-none absolute left-1/2 top-2.5 z-20 flex h-[16px] w-[68px] -translate-x-1/2 items-center justify-end rounded-full bg-black pr-2"
+          aria-hidden="true"
+        >
+          <span
+            className="size-[6px] rounded-full bg-[#16202b] ring-1 ring-white/10"
+            aria-hidden="true"
+          />
         </div>
         <ScaledPortalFrame
           src={`/portal/demo-barao?autoplay=1&replay=${replay}`}
@@ -474,10 +495,19 @@ function MobileBotecoDemo({ loop = false }: { loop?: boolean }) {
           className="aspect-[390/844] rounded-[2.6rem]"
           eager
         />
-        <div className="pointer-events-none absolute bottom-2.5 left-1/2 z-20 h-1 w-[80px] -translate-x-1/2 rounded-full bg-white/60" aria-hidden="true" />
+        <div
+          className="pointer-events-none absolute bottom-2.5 left-1/2 z-20 h-1 w-[80px] -translate-x-1/2 rounded-full bg-white/60"
+          aria-hidden="true"
+        />
       </div>
       {!loop ? (
-        <button type="button" onClick={() => setReplay((value) => value + 1)} className="mt-4 w-full text-center text-xs font-semibold text-emerald-200 hover:text-white">↻ Reproduzir check-in fictício</button>
+        <button
+          type="button"
+          onClick={() => setReplay((value) => value + 1)}
+          className="mt-4 w-full text-center text-xs font-semibold text-emerald-200 hover:text-white"
+        >
+          ↻ Reproduzir entrada fictícia
+        </button>
       ) : null}
     </div>
   );
@@ -509,18 +539,28 @@ function SalesHomePage() {
 
   return (
     <main className="min-h-screen overflow-hidden bg-[#05080F] text-slate-100">
-      <header className="sticky top-0 z-30 border-b border-white/[.08] bg-[#05080F]/90 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-5 py-3 sm:px-8">
-          <Link to="/" aria-label="ManosTech System — início" className="flex items-center gap-3">
-            <img src={logo} alt="Manos Tech" className="h-11 w-11 rounded-full object-contain" />
-            <span className="font-display text-base font-bold tracking-tight sm:text-lg">
+      <header className="sticky top-0 z-30 border-b border-white/[.08] bg-[#05080F]/92 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-3 px-3 pt-3 sm:px-8">
+          <Link
+            to="/"
+            aria-label="ManosTech System — início"
+            className="flex items-center gap-2 sm:gap-3"
+          >
+            <img
+              src={logo}
+              alt="Manos Tech"
+              width={44}
+              height={44}
+              className="h-9 w-9 rounded-full object-contain sm:h-11 sm:w-11"
+            />
+            <span className="font-display text-sm font-bold tracking-tight sm:text-lg">
               ManosTech <span className="hidden text-cyan-400 sm:inline">System</span>
             </span>
           </Link>
-          <nav className="flex items-center gap-2 sm:gap-6">
+          <nav aria-label="Ações principais" className="flex items-center gap-1.5 sm:gap-3">
             <a
               href="/auth?modo=revenda"
-              className="hidden text-sm font-semibold text-slate-300 transition hover:text-cyan-400 sm:block"
+              className="hidden text-sm font-semibold text-slate-300 transition hover:text-cyan-400 lg:block"
             >
               Sou Parceiro
             </a>
@@ -528,30 +568,57 @@ function SalesHomePage() {
               href={WHATSAPP_URL}
               target="_blank"
               rel="noreferrer"
-              className="hidden text-sm font-semibold text-slate-300 transition hover:text-cyan-400 lg:block"
+              aria-label="Falar no WhatsApp"
+              onClick={() => trackLandingCta("header_whatsapp")}
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-full border border-emerald-400/35 px-3 text-sm font-bold text-emerald-200 transition hover:bg-emerald-400 hover:text-slate-950 sm:px-4"
             >
-              Falar no WhatsApp
+              <MessageCircle className="size-4" aria-hidden="true" />
+              <span className="hidden md:inline">Falar no WhatsApp</span>
             </a>
             <button
               type="button"
-              onClick={openPreSaleChat}
-              className="hidden rounded-full bg-cyan-400 px-3.5 py-1.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-300 md:inline-flex md:items-center md:justify-center"
+              onClick={() => {
+                trackLandingCta("header_teste");
+                openPreSaleChat();
+              }}
+              className="inline-flex min-h-10 items-center justify-center rounded-full bg-cyan-400 px-2.5 text-xs font-bold text-slate-950 transition hover:bg-cyan-300 sm:px-4 sm:text-sm"
             >
-              Testar 14 dias grátis
+              <span className="sm:hidden">Testar grátis</span>
+              <span className="hidden sm:inline">Testar 14 dias grátis</span>
             </button>
             <Link
               to="/auth"
-              className="rounded-full border border-white/15 px-4 py-2 text-sm font-semibold transition hover:border-cyan-400 hover:bg-cyan-400 hover:text-slate-950 focus-visible:border-cyan-400 focus-visible:bg-cyan-400 focus-visible:text-slate-950 active:border-cyan-400 active:bg-cyan-400 active:text-slate-950"
+              className="inline-flex min-h-10 items-center rounded-full border border-white/15 px-2.5 text-sm font-semibold transition hover:border-cyan-400 hover:bg-cyan-400 hover:text-slate-950 focus-visible:border-cyan-400 focus-visible:bg-cyan-400 focus-visible:text-slate-950 active:border-cyan-400 active:bg-cyan-400 active:text-slate-950 sm:px-4"
             >
               Entrar
             </Link>
+          </nav>
+          <nav
+            aria-label="Seções da página"
+            className="order-3 flex w-full gap-1 overflow-x-auto pb-2 pt-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
+            {[
+              ["Soluções", "#solucoes"],
+              ["Portal", "#portais"],
+              ["Calculadora", "#calculadora"],
+              ["Planos", "#planos"],
+              ["Dúvidas", "#duvidas"],
+            ].map(([label, href]) => (
+              <a
+                key={href}
+                href={href}
+                className="shrink-0 rounded-full px-3 py-1.5 text-[13px] font-semibold text-slate-300 transition hover:bg-white/[.06] hover:text-cyan-300 focus-visible:outline-2 focus-visible:outline-cyan-300"
+              >
+                {label}
+              </a>
+            ))}
           </nav>
         </div>
       </header>
 
       <section className="relative isolate">
         <div className="mx-auto grid max-w-7xl items-center gap-12 px-5 pb-20 pt-16 sm:px-8 sm:pb-28 sm:pt-24 lg:grid-cols-[1.1fr_.9fr] lg:gap-16">
-          <ScrollReveal className="h-full">
+          <ScrollReveal className="h-full" immediate>
             <div>
               <h1 className="max-w-3xl font-display text-4xl font-semibold leading-[1.08] tracking-tight sm:text-5xl lg:text-6xl">
                 Seu <span className="text-cyan-400">Wi-Fi</span> agora é seu melhor{" "}
@@ -563,32 +630,45 @@ function SalesHomePage() {
                 na sua base.
               </p>
               <p className="mt-4 max-w-2xl text-base leading-7 text-slate-300 sm:text-lg">
-                Para bares, padarias, lojas e eventos: você chama esse cliente de volta no
-                WhatsApp, <strong>sem comprar equipamento e sem fidelidade</strong>.
+                Para bares, padarias, lojas e eventos: você chama esse cliente de volta no WhatsApp,{" "}
+                <strong>sem comprar equipamento e sem fidelidade</strong>.
               </p>
               <div className="mt-8 flex flex-col flex-wrap gap-3 sm:flex-row">
                 <button
                   type="button"
-                  onClick={openPreSaleChat}
-                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-cyan-400 px-6 font-bold text-slate-950 transition hover:bg-cyan-400"
+                  onClick={() => {
+                    trackLandingCta("hero_teste");
+                    openPreSaleChat();
+                  }}
+                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-cyan-400 px-6 font-bold text-slate-950 transition hover:bg-cyan-300"
                 >
                   Quero testar 14 dias grátis <ArrowRight className="size-4" />
                 </button>
                 <a
-                  href="#portais"
-                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full border border-white/15 px-6 font-semibold text-white transition hover:border-white/35"
+                  href={WHATSAPP_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => trackLandingCta("hero_whatsapp")}
+                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full border border-emerald-400/40 px-6 font-bold text-emerald-100 transition hover:bg-emerald-400 hover:text-slate-950"
                 >
-                  Ver portal real <ArrowRight className="size-4" />
+                  <MessageCircle className="size-5" aria-hidden="true" />
+                  Falar no WhatsApp
                 </a>
               </div>
-              <p className="mt-4 text-sm text-slate-400">
+              <p className="mt-4 text-sm text-slate-300">
                 14 dias grátis · Instalação no mesmo dia · Sem cartão · Cancele quando quiser
               </p>
+              <a
+                href="#portais"
+                className="mt-3 inline-flex items-center gap-1 text-sm font-semibold text-cyan-300 transition hover:text-cyan-200"
+              >
+                Ver portal real <ArrowRight className="size-4" aria-hidden="true" />
+              </a>
             </div>
           </ScrollReveal>
 
           <div className="h-full">
-            <ScrollReveal className="h-full" delay={120}>
+            <ScrollReveal className="h-full" delay={120} immediate>
               <p className="mb-4 flex items-center justify-center">
                 <span className="inline-flex items-center gap-2 rounded-full border border-cyan-400/30 bg-cyan-400/10 px-3 py-1.5 text-xs font-bold text-cyan-200">
                   Portal real do seu cliente
@@ -600,7 +680,7 @@ function SalesHomePage() {
         </div>
       </section>
 
-      <section id="solucoes" className="scroll-mt-20">
+      <section id="solucoes" className="scroll-mt-32">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
             <p className="text-xs font-semibold text-slate-400">Soluções</p>
@@ -651,7 +731,7 @@ function SalesHomePage() {
         </div>
       </section>
 
-      <section id="portais" className="scroll-mt-20 border-y border-white/[.07] bg-[#070D13]">
+      <section id="portais" className="scroll-mt-32 border-y border-white/[.07] bg-[#070D13]">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
             <p className="text-xs font-semibold text-slate-400">Portal real</p>
@@ -722,7 +802,7 @@ function SalesHomePage() {
         </div>
       </section>
 
-      <section id="controle" className="scroll-mt-20">
+      <section id="controle" className="scroll-mt-32">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
             <p className="text-xs font-semibold text-slate-400">Controle</p>
@@ -764,7 +844,7 @@ function SalesHomePage() {
                 <Timer className="size-6 text-cyan-400" aria-hidden="true" />
                 <h3 className="mt-3 font-semibold">Tempo de conexão</h3>
                 <p className="mt-2 text-sm leading-6 text-slate-400">
-                  Escolha quanto tempo dura cada check-in e quanto tempo parado encerra a sessão
+                  Escolha quanto tempo dura cada conexão e quanto tempo parado encerra a sessão
                   automaticamente.
                 </p>
                 <div className="mt-5" aria-hidden="true">
@@ -809,7 +889,7 @@ function SalesHomePage() {
         </div>
       </section>
 
-      <section id="como-funciona" className="scroll-mt-20">
+      <section id="como-funciona" className="scroll-mt-32">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
             <p className="text-xs font-semibold text-slate-400">O que acontece?</p>
@@ -845,7 +925,7 @@ function SalesHomePage() {
 
       <LandingSegmentsCalculator />
 
-      <section id="equipamento" className="scroll-mt-20 border-y border-white/[.07] bg-[#070D13]">
+      <section id="equipamento" className="scroll-mt-32 border-y border-white/[.07] bg-[#070D13]">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
             <p className="text-xs font-semibold text-slate-400">Equipamento</p>
@@ -859,8 +939,8 @@ function SalesHomePage() {
                 </span>
               </p>
               <p className="mt-4 leading-7 text-slate-300">
-                A gente leva e instala tudo. O equipamento é nosso e fica com você em comodato
-                enquanto for cliente. Se cancelar, a gente retira.
+                A gente leva e instala tudo. O equipamento é nosso e fica com você enquanto for
+                cliente. Se cancelar, a gente retira.
               </p>
             </div>
           </ScrollReveal>
@@ -884,7 +964,7 @@ function SalesHomePage() {
             ].map(({ num, title, body }, index) => (
               <ScrollReveal key={title} className="h-full" delay={(index % 3) * 80}>
                 <article className="h-full rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 sm:p-6">
-                  <p className="text-[11px] font-semibold text-slate-500">{num}</p>
+                  <p className="text-[11px] font-semibold text-slate-400">{num}</p>
                   <h3 className="mt-1 font-semibold">{title}</h3>
                   <p className="mt-2 text-sm leading-6 text-slate-400">{body}</p>
                 </article>
@@ -900,7 +980,7 @@ function SalesHomePage() {
         </div>
       </section>
 
-      <section id="planos" className="scroll-mt-20">
+      <section id="planos" className="scroll-mt-32">
         <div className="mx-auto max-w-7xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
             <p className="text-xs font-semibold text-slate-400">Planos</p>
@@ -916,15 +996,15 @@ function SalesHomePage() {
               <article className="flex flex-col rounded-2xl border border-white/[.08] bg-[#0B1118] p-5 sm:p-6">
                 <h3 className="font-semibold">Essencial</h3>
                 <p className="mt-3 text-sm leading-6 text-slate-400">
-                  Para começar a transformar o Wi-Fi em vendas.
+                  Para 1 estabelecimento que quer captar contatos e organizar sua lista de clientes.
                 </p>
                 <ul className="mt-5 flex-1 space-y-2.5 text-sm leading-6 text-slate-300">
                   {[
                     "Portal com a sua marca",
-                    "Captura de leads",
-                    "CRM",
+                    "Contatos de clientes",
+                    "Sua lista de clientes",
                     "Controle do Wi-Fi (velocidade e tempo de conexão)",
-                    "Painel",
+                    "Painel simples",
                     "Suporte no WhatsApp",
                     "1 estabelecimento",
                   ].map((feature) => (
@@ -938,21 +1018,25 @@ function SalesHomePage() {
                       {feature}
                     </li>
                   ))}
-                  <li className="flex items-start gap-2 text-slate-500">
-                    <X className="mt-1 size-4 shrink-0" aria-hidden="true" />
-                    Módulo de Disparos de WhatsApp não incluso
-                  </li>
-                  <li className="flex items-start gap-2 text-slate-500">
-                    <X className="mt-1 size-4 shrink-0" aria-hidden="true" />
-                    Geração de imagens para banner não inclusa
+                  <li className="flex items-start gap-2">
+                    <span
+                      className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-cyan-400/15"
+                      aria-hidden="true"
+                    >
+                      <Check className="size-3.5 text-cyan-300" />
+                    </span>
+                    Equipamento incluso
                   </li>
                 </ul>
                 <button
                   type="button"
-                  onClick={openPreSaleChat}
+                  onClick={() => {
+                    trackLandingCta("plano_essencial_teste");
+                    openPreSaleChat();
+                  }}
                   className="mt-6 inline-flex min-h-12 items-center justify-center gap-2 rounded-full border border-white/15 px-6 font-semibold text-white transition hover:border-white/35"
                 >
-                  Solicitar Proposta <ArrowRight className="size-4" />
+                  Quero testar 14 dias grátis <ArrowRight className="size-4" />
                 </button>
               </article>
             </ScrollReveal>
@@ -975,11 +1059,11 @@ function SalesHomePage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="font-semibold">Profissional</h3>
                     <span className="rounded-full bg-cyan-400 px-2.5 py-0.5 text-[11px] font-bold text-slate-950">
-                      Mais escolhido
+                      Mais completo
                     </span>
                   </div>
                   <p className="mt-3 text-sm leading-6 text-slate-400">
-                    Para quem quer vender também pelo WhatsApp.
+                    Para quem quer, além disso, preparar campanhas no WhatsApp e banners do negócio.
                   </p>
                   <ul className="mt-5 flex-1 space-y-2.5 text-sm leading-6 text-slate-300">
                     <li className="flex items-start gap-2">
@@ -998,7 +1082,7 @@ function SalesHomePage() {
                       >
                         <Check className="size-3.5 text-cyan-300" />
                       </span>
-                      Módulo de Disparos de WhatsApp (em breve)
+                      Envios pelo WhatsApp (em breve)
                     </li>
                     <li className="flex items-start gap-2">
                       <span
@@ -1032,11 +1116,12 @@ function SalesHomePage() {
                     type="button"
                     onClick={(event) => {
                       event.stopPropagation();
+                      trackLandingCta("plano_profissional_teste");
                       openPreSaleChat();
                     }}
                     className="mt-6 inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-cyan-400 px-6 font-bold text-slate-950 transition hover:bg-cyan-400"
                   >
-                    Solicitar Proposta <ArrowRight className="size-4" />
+                    Quero testar 14 dias grátis <ArrowRight className="size-4" />
                   </button>
                   <div
                     className={`grid transition-[grid-template-rows] duration-500 ease-out ${profissionalAberto ? "grid-rows-[1fr]" : "grid-rows-[0fr] group-hover:grid-rows-[1fr]"}`}
@@ -1061,11 +1146,11 @@ function SalesHomePage() {
           </div>
           <ScrollReveal>
             <p className="mx-auto mt-8 max-w-4xl text-xs leading-5 text-slate-400">
-              Instalação avaliada caso a caso. Equipamento em comodato. 14 dias grátis, sem
-              fidelidade, cancela quando quiser. Disparos de WhatsApp (plano Profissional, em
-              breve): os envios são cobrados pela Meta diretamente no cartão do cliente, por
-              mensagem (valor definido pela Meta e pode mudar). A ManosTech não cobra por mensagem
-              enviada.
+              Instalação avaliada caso a caso. Equipamento incluso enquanto for cliente. 14 dias
+              grátis, sem fidelidade, cancela quando quiser. Envios pelo WhatsApp (plano
+              Profissional, em breve): os envios são cobrados pela Meta diretamente no cartão do
+              cliente, por mensagem (valor definido pela Meta e pode mudar). A ManosTech não cobra
+              por mensagem enviada.
             </p>
           </ScrollReveal>
         </div>
@@ -1073,7 +1158,7 @@ function SalesHomePage() {
 
       <section
         id="parceiros"
-        className="relative scroll-mt-20 overflow-hidden border-y border-white/[.07] bg-[#070D13]"
+        className="relative scroll-mt-32 overflow-hidden border-y border-white/[.07] bg-[#070D13]"
       >
         <div
           className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,rgba(255,255,255,0.035)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.035)_1px,transparent_1px)] bg-[size:44px_44px] [mask-image:radial-gradient(ellipse_at_center,black_30%,transparent_75%)]"
@@ -1167,7 +1252,7 @@ function SalesHomePage() {
         </div>
       </section>
 
-      <section id="duvidas" className="scroll-mt-20">
+      <section id="duvidas" className="scroll-mt-32">
         <div className="mx-auto max-w-4xl px-5 py-16 sm:px-8 sm:py-20">
           <ScrollReveal>
             <div className="max-w-3xl">
@@ -1176,7 +1261,7 @@ function SalesHomePage() {
                 Dúvidas comuns
               </h2>
             </div>
-            <Accordion type="single" collapsible className="mt-10">
+            <Accordion type="multiple" defaultValue={["faq-0", "faq-1", "faq-2"]} className="mt-10">
               {FAQ_ITEMS.map((item, index) => (
                 <AccordionItem key={item.q} value={`faq-${index}`} className="border-white/[.08]">
                   <AccordionTrigger className="min-h-14 py-5 text-left text-base font-semibold text-slate-100 hover:text-cyan-400">
@@ -1223,16 +1308,24 @@ function SalesHomePage() {
               Transforme o Wi-Fi do seu estabelecimento em uma ferramenta de relacionamento,
               inteligência e vendas.
             </p>
+            <p className="mx-auto mt-4 max-w-2xl text-sm font-semibold leading-6 text-cyan-100">
+              14 dias grátis · Instalação no mesmo dia · Equipamento incluso · Sem cartão · Sem
+              fidelidade
+            </p>
             <div className="mt-8 flex flex-col flex-wrap items-center justify-center gap-3 sm:flex-row">
               <button
                 type="button"
-                onClick={openPreSaleChat}
-                className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-cyan-400 px-6 font-bold text-slate-950 transition hover:bg-cyan-400"
+                onClick={() => {
+                  trackLandingCta("cta_final_teste");
+                  openPreSaleChat();
+                }}
+                className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-cyan-400 px-6 font-bold text-slate-950 transition hover:bg-cyan-300"
               >
-                Solicitar Proposta <ArrowRight className="size-4" />
+                Quero testar 14 dias grátis <ArrowRight className="size-4" />
               </button>
               <a
                 href={WHATSAPP_URL}
+                onClick={() => trackLandingCta("cta_final_whatsapp")}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full border border-white/15 px-6 font-semibold text-white transition hover:border-white/35"
@@ -1289,6 +1382,14 @@ function SalesHomePage() {
             <Link className="transition hover:text-slate-300" to="/cookies">
               Cookies
             </Link>
+            <a
+              className="transition hover:text-slate-300"
+              href={WHATSAPP_URL}
+              target="_blank"
+              rel="noreferrer"
+            >
+              WhatsApp: (47) 99704-9730
+            </a>
             <a
               className="transition hover:text-slate-300"
               href="mailto:contato@manostech-system.com.br"

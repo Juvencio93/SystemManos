@@ -24,17 +24,16 @@ describe("landing sem preços públicos", () => {
     expect(landing).not.toMatch(/R\$\s?\d/);
   });
 
-  it("os planos viraram comparativo de recursos com CTA de proposta", () => {
-    expect(landing).toContain("Solicitar Proposta");
+  it("os planos viraram comparativo de recursos com CTA de teste grátis", () => {
+    expect(landing).toContain("Quero testar 14 dias grátis");
     expect(landing).toContain("Essencial");
     expect(landing).toContain("Profissional");
   });
 
-  // O CTA do herói virou "Solicitar Proposta" (redesign da landing, 29/11):
-  // a proposta é o único caminho de fechamento na página pública — o
-  // "Testar grátis por 14 dias" antigo saiu junto com o botão.
-  it("o herói usa o CTA de proposta e o CTA de parceiros continua intacto", () => {
-    expect(landing).toContain("Solicitar Proposta");
+  // O CTA principal vende o teste de 14 dias sem publicar preço; a proposta
+  // continua sendo apresentada depois do contato, sem valor na página pública.
+  it("o herói usa o CTA de teste grátis e o CTA de parceiros continua intacto", () => {
+    expect(landing).toContain("Quero testar 14 dias grátis");
     expect(landing).toContain("Ver portal real");
     expect(landing).toContain("Quero ser Parceiro / Revendedor");
   });

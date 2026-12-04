@@ -542,6 +542,19 @@ export function PreSaleForm() {
         </section>
       ) : null}
 
+      {!open ? (
+        <a
+          href={WHATSAPP_URL}
+          target="_blank"
+          rel="noreferrer"
+          aria-label="Falar no WhatsApp"
+          title="Falar no WhatsApp"
+          className="grid size-14 place-items-center rounded-full border border-emerald-200/40 bg-[#128C4B] text-white shadow-[0_12px_40px_rgba(18,140,75,.35)] transition duration-200 hover:-translate-y-0.5 hover:bg-[#16a34a] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-emerald-200"
+        >
+          <MessageCircle className="size-6" aria-hidden="true" />
+        </a>
+      ) : null}
+
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
