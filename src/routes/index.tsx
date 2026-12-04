@@ -566,18 +566,6 @@ function SalesHomePage() {
             </a>
             <button
               type="button"
-              aria-label="Preencher formulário e falar no WhatsApp"
-              onClick={() => {
-                trackLandingCta("header_formulario_whatsapp");
-                openPreSaleChat();
-              }}
-              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-full border border-emerald-400/35 px-3 text-sm font-bold text-emerald-200 transition hover:bg-emerald-400 hover:text-slate-950 sm:px-4"
-            >
-              <MessageCircle className="size-4" aria-hidden="true" />
-              <span className="hidden md:inline">Falar no WhatsApp</span>
-            </button>
-            <button
-              type="button"
               onClick={() => {
                 trackLandingCta("header_teste");
                 openPreSaleChat();
@@ -645,27 +633,16 @@ function SalesHomePage() {
                 >
                   Quero testar 14 dias grátis <ArrowRight className="size-4" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    trackLandingCta("hero_formulario_whatsapp");
-                    openPreSaleChat();
-                  }}
-                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full border border-emerald-400/40 px-6 font-bold text-emerald-100 transition hover:bg-emerald-400 hover:text-slate-950"
+                <a
+                  href="#portais"
+                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full border border-white/15 px-6 font-semibold text-white transition hover:border-white/35"
                 >
-                  <MessageCircle className="size-5" aria-hidden="true" />
-                  Preencher e falar no WhatsApp
-                </button>
+                  Ver portal real <ArrowRight className="size-4" aria-hidden="true" />
+                </a>
               </div>
               <p className="mt-4 text-sm text-slate-300">
                 14 dias grátis · Instalação no mesmo dia · Sem cartão · Cancele quando quiser
               </p>
-              <a
-                href="#portais"
-                className="mt-3 inline-flex items-center gap-1 text-sm font-semibold text-cyan-300 transition hover:text-cyan-200"
-              >
-                Ver portal real <ArrowRight className="size-4" aria-hidden="true" />
-              </a>
             </div>
           </ScrollReveal>
 
@@ -1324,16 +1301,6 @@ function SalesHomePage() {
                 className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full bg-cyan-400 px-6 font-bold text-slate-950 transition hover:bg-cyan-300"
               >
                 Quero testar 14 dias grátis <ArrowRight className="size-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  trackLandingCta("cta_final_formulario_whatsapp");
-                  openPreSaleChat();
-                }}
-                className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full border border-white/15 px-6 font-semibold text-white transition hover:border-white/35"
-              >
-                Preencher e falar no WhatsApp <ArrowRight className="size-4" />
               </button>
             </div>
           </ScrollReveal>
