@@ -47,7 +47,7 @@ export type CaixaExtraOverviewTotals = {
 
 export type CaixaExtraOverviewInput = {
   units: CaixaExtraOverviewUnit[];
-  configs: { branchId: string; pspProvider: string; status: string }[];
+  configs: { branchId: string; pspProvider: string | null; status: string }[];
   plans: { branchId: string; isActive: boolean }[];
   paidPasses: { id: string; branchId: string; paidAt: string | null }[];
   charges: { passId: string; amountCents: number; paidAt: string | null }[];
@@ -57,7 +57,7 @@ export type CaixaExtraOverviewInput = {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function isPspProvider(value: string): value is CaixaExtraPspProvider {
+function isPspProvider(value: string | null): value is CaixaExtraPspProvider {
   return value === "asaas" || value === "mercadopago" || value === "efi";
 }
 
@@ -142,7 +142,7 @@ export function summarizeCaixaExtraOverview(input: CaixaExtraOverviewInput): {
   const window7dMs = nowMs - 7 * DAY_MS;
   const window30dMs = nowMs - 30 * DAY_MS;
 
-  const configByBranch = new Map<string, { pspProvider: string; status: string }>();
+  const configByBranch = new Map<string, { pspProvider: string | null; status: string }>();
   for (const config of input.configs) {
     if (!configByBranch.has(config.branchId)) {
       configByBranch.set(config.branchId, config);

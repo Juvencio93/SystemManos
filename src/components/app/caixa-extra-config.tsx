@@ -257,6 +257,26 @@ export function CaixaExtraConfig({
       friendlyToastError(error, "Não foi possível mudar o modo. Tente de novo."),
   });
 
+  // Salvar só o horário: grava via setPaidMode (que cria a linha da filial
+  // em `pending` quando ainda não existe), sem depender do Recebimento Pix.
+  const scheduleMutation = useMutation({
+    mutationFn: () =>
+      saveMode({
+        data: {
+          kind,
+          targetId,
+          manualOverride,
+          autoSchedule: scheduleToPayload(schedule),
+        },
+      }),
+    onSuccess: () => {
+      toast.success("Horário salvo.");
+      invalidate();
+    },
+    onError: (error: Error) =>
+      friendlyToastError(error, "Não foi possível salvar o horário. Tente de novo."),
+  });
+
   const planMutation = useMutation({
     mutationFn: () => {
       const amountCents = parseReais(planForm.amountReais);
@@ -497,7 +517,7 @@ export function CaixaExtraConfig({
             <div className="flex items-center gap-3">
               <Switch
                 checked={manualOverride}
-                disabled={!config || modeMutation.isPending}
+                disabled={modeMutation.isPending || migrationRequired}
                 onCheckedChange={(checked) => modeMutation.mutate(checked)}
               />
               <span className="text-sm">
@@ -510,6 +530,12 @@ export function CaixaExtraConfig({
               Quem já está conectado fica até sair; a troca só vale para novas conexões. O modo
               manual ignora o horário até ser desligado.
             </p>
+            {config?.status !== "active" && (
+              <p className="text-xs text-muted-foreground">
+                Sem o Recebimento Pix ativo, a cobrança fica só preparada — novas conexões
+                continuam no Wi-Fi grátis até o PSP ser validado.
+              </p>
+            )}
             <div className="grid gap-2 sm:grid-cols-2">
               {WEEK_DAYS.map((day) => (
                 <div key={day.key} className="flex items-center gap-2 rounded-lg border border-border p-2">
@@ -551,10 +577,20 @@ export function CaixaExtraConfig({
                 </div>
               ))}
             </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={scheduleMutation.isPending || migrationRequired}
+              onClick={() => scheduleMutation.mutate()}
+            >
+              {scheduleMutation.isPending && <Loader2 className="size-4 animate-spin" />}
+              Salvar horário
+            </Button>
             <p className="text-xs text-muted-foreground">
               Horário de funcionamento no fuso {config?.timezone ?? "America/Sao_Paulo"}. Fora do
-              horário, o portal vira pago. Clique em “Validar e salvar Recebimento Pix” para
-              gravar o horário junto.
+              horário, o portal vira pago. O horário é gravado pelo botão “Salvar horário” — sem
+              precisar do Recebimento Pix configurado.
             </p>
           </div>
 
@@ -565,7 +601,7 @@ export function CaixaExtraConfig({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={migrationRequired || !config}
+                disabled={migrationRequired}
                 onClick={() => {
                   setPlanForm(emptyPlanForm());
                   setEditingPlanId(null);
@@ -575,13 +611,14 @@ export function CaixaExtraConfig({
                 <Plus className="size-4" /> Novo plano
               </Button>
             </div>
-            {!config && (
-              <p className="text-sm text-muted-foreground">
-                Configure primeiro o Recebimento Pix desta filial para criar planos.
-              </p>
-            )}
-            {plans.length === 0 && config && (
+            {plans.length === 0 && (
               <p className="text-sm text-muted-foreground">Nenhum plano cadastrado ainda.</p>
+            )}
+            {config?.status !== "active" && (
+              <p className="text-sm text-muted-foreground">
+                Os planos só começam a vender depois que o Recebimento Pix estiver configurado e
+                ativo.
+              </p>
             )}
             <ul className="space-y-2">
               {plans.map((plan) => (

@@ -265,11 +265,14 @@ export type PaidPlanPublic = {
   isActive: boolean;
 };
 
-type BranchPixConfigRow = {
+export type BranchPixConfigRow = {
   id: string;
   company_id: string;
   branch_id: string;
-  psp_provider: string;
+  // NULL = PSP ainda não escolhido: a linha nasce em `pending` quando o
+  // dono monta a oferta (modo/horário) antes de configurar o Recebimento
+  // Pix. Nunca um PSP falso.
+  psp_provider: string | null;
   access_token_encrypted: string | null;
   pix_key: string | null;
   pix_key_type: string | null;
@@ -286,7 +289,7 @@ type BranchPixConfigRow = {
   grace_backoff_threshold: number | null;
 };
 
-type PaidPlanRow = {
+export type PaidPlanRow = {
   id: string;
   company_id: string;
   branch_id: string;
@@ -744,6 +747,52 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
 // Planos pagos
 // ---------------------------------------------------------------------------
 
+/**
+ * Insere um plano pago. NÃO consulta `branch_pix_configs`: a oferta (plano)
+ * não depende do Recebimento Pix — o plano só passa a vender quando o PSP
+ * estiver configurado e ativo. Devolve a linha crua (mesmo motivo do
+ * `upsertPixConfigMode`: a conversão pública fica no handler).
+ */
+export async function insertPaidPlan(
+  admin: any,
+  scope: Scope,
+  data: {
+    name: string;
+    durationMinutes: number;
+    amountCents: number;
+    downloadKbps: number | null;
+    uploadKbps: number | null;
+  },
+): Promise<PaidPlanRow> {
+  assertNoActivePlanWithName(await findActivePlanByName(admin, scope, data.name, null));
+
+  const now = new Date().toISOString();
+  const { data: plan, error } = await admin
+    .from("wifi_paid_plans")
+    .insert({
+      company_id: scope.companyId,
+      branch_id: scope.branchId,
+      name: data.name,
+      duration_minutes: data.durationMinutes,
+      amount_cents: data.amountCents,
+      download_kbps: data.downloadKbps,
+      upload_kbps: data.uploadKbps,
+      is_active: true,
+      created_at: now,
+      updated_at: now,
+    })
+    .select(PLAN_COLUMNS)
+    .single();
+  if (error || !plan) {
+    if (isMissingCaixaExtraTable(error)) throw missingTableError();
+    if (isUniqueViolation(error)) {
+      throw new Error("Já existe um plano ativo com esse nome.");
+    }
+    throw new Error("Não foi possível criar o plano.");
+  }
+  return plan as PaidPlanRow;
+}
+
 export const createPaidPlan = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((data: unknown) => parseOrFriendlyError(createPlanSchema, data))
@@ -754,33 +803,8 @@ export const createPaidPlan = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const admin = supabaseAdmin as any;
 
-    assertNoActivePlanWithName(await findActivePlanByName(admin, scope, data.name, null));
-
-    const now = new Date().toISOString();
-    const { data: plan, error } = await admin
-      .from("wifi_paid_plans")
-      .insert({
-        company_id: scope.companyId,
-        branch_id: scope.branchId,
-        name: data.name,
-        duration_minutes: data.durationMinutes,
-        amount_cents: data.amountCents,
-        download_kbps: data.downloadKbps,
-        upload_kbps: data.uploadKbps,
-        is_active: true,
-        created_at: now,
-        updated_at: now,
-      })
-      .select(PLAN_COLUMNS)
-      .single();
-    if (error || !plan) {
-      if (isMissingCaixaExtraTable(error)) throw missingTableError();
-      if (isUniqueViolation(error)) {
-        throw new Error("Já existe um plano ativo com esse nome.");
-      }
-      throw new Error("Não foi possível criar o plano.");
-    }
-    return { success: true, plan: toPublicPlan(plan as PaidPlanRow) };
+    const row = await insertPaidPlan(admin, scope, data);
+    return { success: true, plan: toPublicPlan(row) };
   });
 
 export const updatePaidPlan = createServerFn({ method: "POST" })
@@ -859,29 +883,40 @@ export const setPaidPlanActive = createServerFn({ method: "POST" })
 // Modo pago (manual / automático)
 // ---------------------------------------------------------------------------
 
-export const setPaidMode = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .validator((data: unknown) => parseOrFriendlyError(setPaidModeSchema, data))
-  .handler(async ({ data, context }) => {
-    const scope = await resolveScope(context.userId, data);
-    assertCanSavePixConfig(scope);
-    requireBranchId(scope);
-    if (data.timezone) assertValidTimezone(data.timezone);
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const admin = supabaseAdmin as any;
+/**
+ * Grava o modo de cobrança (manual / horário) da filial. Quando ainda não
+ * existe linha em `branch_pix_configs`, CRIA a linha em `pending`, sem PSP
+ * (`psp_provider` NULL — migration 20261205130000 deixa a coluna anulável).
+ * É isso que desacopla a montagem da oferta do Recebimento Pix: o dono
+ * monta horário e planos antes de configurar o PSP, e a cobrança só libera
+ * quando o PSP estiver validado e ativo (fail-open no portal pago).
+ * Só manual_override / auto_schedule / timezone. Nada em hotspot_configs.
+ *
+ * Devolve a linha crua do banco (sem passar por `toPublicConfig`): a
+ * conversão para o tipo público usa `maskStoredSecret` (`crypto.server`) e
+ * este helper é exportado do módulo de server functions — o build do
+ * cliente barra qualquer código fora de handlers que alcance um
+ * `*.server.*`. A conversão acontece no handler.
+ */
+export async function upsertPixConfigMode(
+  admin: any,
+  scope: Scope,
+  input: {
+    manualOverride: boolean;
+    autoSchedule?: Record<string, { open: string; close: string } | undefined> | null | undefined;
+    timezone?: string | undefined;
+  },
+): Promise<BranchPixConfigRow> {
+  const existing = await findPixConfig(admin, scope);
+  const now = new Date().toISOString();
 
-    const existing = await findPixConfig(admin, scope);
-    if (!existing) {
-      throw new Error("Configure primeiro o Recebimento Pix desta filial.");
-    }
-
-    // Só manual_override / auto_schedule / timezone. Nada em hotspot_configs.
+  if (existing) {
     const patch: Record<string, unknown> = {
-      manual_override: data.manualOverride,
-      updated_at: new Date().toISOString(),
+      manual_override: input.manualOverride,
+      updated_at: now,
     };
-    if (data.autoSchedule !== undefined) patch["auto_schedule"] = data.autoSchedule;
-    if (data.timezone !== undefined) patch["timezone"] = data.timezone;
+    if (input.autoSchedule !== undefined) patch["auto_schedule"] = input.autoSchedule;
+    if (input.timezone !== undefined) patch["timezone"] = input.timezone;
 
     const { data: updated, error } = await admin
       .from("branch_pix_configs")
@@ -893,7 +928,52 @@ export const setPaidMode = createServerFn({ method: "POST" })
       if (isMissingCaixaExtraTable(error)) throw missingTableError();
       throw new Error("Não foi possível atualizar o modo de cobrança.");
     }
-    return { success: true, config: toPublicConfig(updated as BranchPixConfigRow) };
+    return updated as BranchPixConfigRow;
+  }
+
+  const { data: inserted, error } = await admin
+    .from("branch_pix_configs")
+    .insert({
+      company_id: scope.companyId,
+      branch_id: scope.branchId,
+      psp_provider: null,
+      status: "pending",
+      manual_override: input.manualOverride,
+      auto_schedule: input.autoSchedule ?? null,
+      timezone: input.timezone ?? "America/Sao_Paulo",
+      created_at: now,
+      updated_at: now,
+    })
+    .select(PIX_CONFIG_COLUMNS)
+    .single();
+  if (error || !inserted) {
+    if (isMissingCaixaExtraTable(error)) throw missingTableError();
+    throw new Error("Não foi possível atualizar o modo de cobrança.");
+  }
+  return inserted as BranchPixConfigRow;
+}
+
+export const setPaidMode = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => parseOrFriendlyError(setPaidModeSchema, data))
+  .handler(async ({ data, context }) => {
+    const scope = await resolveScope(context.userId, data);
+    assertCanSavePixConfig(scope);
+    requireBranchId(scope);
+    if (data.timezone) assertValidTimezone(data.timezone);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+
+    const row = await upsertPixConfigMode(admin, scope, {
+      manualOverride: data.manualOverride,
+      autoSchedule: data.autoSchedule,
+      timezone: data.timezone,
+    });
+    const config = toPublicConfig(row);
+    if (!config) {
+      throw new Error("Não foi possível atualizar o modo de cobrança.");
+    }
+    return { success: true, config };
   });
 
 // ---------------------------------------------------------------------------
@@ -1059,7 +1139,8 @@ export const listCaixaExtraOverview = createServerFn({ method: "GET" })
       const { rows, totals } = summarizeCaixaExtraOverview({
         units,
         configs: (
-          (configs as { branch_id: string; psp_provider: string; status: string }[] | null) ?? []
+          (configs as { branch_id: string; psp_provider: string | null; status: string }[] | null) ??
+          []
         ).map((config) => ({
           branchId: config.branch_id,
           pspProvider: config.psp_provider,
