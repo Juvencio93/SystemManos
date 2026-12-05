@@ -3,8 +3,9 @@
  *
  * A mesma agregação alimenta a tabela do ADM na rota /caixa-extra e os
  * testes em `caixa-extra-overview.test.ts`. Regras:
- * - 1 linha por filial (unidade = filial, não sede: o Caixa Extra é
- *   configurado por filial, como na PR 1).
+ * - 1 linha por unidade (filial ou sede: a empresa de uma só unidade
+ *   opera o hotspot na sede, e é nela que o dono configura o
+ *   Recebimento Pix).
  * - PSP: "não configurado" quando não há linha em `branch_pix_configs`.
  * - Passes pagos: `wifi_paid_passes` com `status = 'paid'`.
  * - Receita: soma de `wifi_paid_charges.amount_cents` dos passes pagos,
@@ -18,6 +19,8 @@ export type CaixaExtraOverviewUnit = {
   companyId: string;
   companyName: string;
   branchName: string;
+  /** true quando a unidade é a sede da empresa (is_headquarters). */
+  isHeadquarters: boolean;
 };
 
 export type CaixaExtraPspProvider = "asaas" | "mercadopago" | "efi";

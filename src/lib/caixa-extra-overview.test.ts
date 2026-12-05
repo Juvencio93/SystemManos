@@ -20,6 +20,7 @@ const UNIT_A = {
   companyId: "company-a",
   companyName: "Empresa A",
   branchName: "Filial Centro",
+  isHeadquarters: false,
 };
 
 const UNIT_B = {
@@ -27,6 +28,17 @@ const UNIT_B = {
   companyId: "company-b",
   companyName: "Empresa B",
   branchName: "Filial Norte",
+  isHeadquarters: false,
+};
+
+// Sede: empresa de uma só unidade opera o hotspot na sede e configura o
+// Caixa Extra nela — a sede entra na visão geral como unidade normal.
+const UNIT_HQ = {
+  branchId: "branch-hq",
+  companyId: "company-hq",
+  companyName: "Empresa HQ",
+  branchName: "Matriz",
+  isHeadquarters: true,
 };
 
 function baseInput(overrides: Partial<CaixaExtraOverviewInput> = {}): CaixaExtraOverviewInput {
@@ -61,6 +73,21 @@ describe("summarizeCaixaExtraOverview", () => {
       revenue7dCents: 0,
       revenue30dCents: 0,
     });
+  });
+
+  it("sede entra na visão geral como unidade normal (isHeadquarters: true)", () => {
+    const { rows } = summarizeCaixaExtraOverview(
+      baseInput({
+        units: [UNIT_HQ, UNIT_A],
+        configs: [{ branchId: "branch-hq", pspProvider: "asaas", status: "active" }],
+        plans: [{ branchId: "branch-hq", isActive: true }],
+      }),
+    );
+    expect(rows).toHaveLength(2);
+    const hq = rows.find((row) => row.branchId === "branch-hq")!;
+    expect(hq.isHeadquarters).toBe(true);
+    expect(hq.pspProvider).toBe("asaas");
+    expect(hq.activePlans).toBe(1);
   });
 
   it("conta só planos ativos e mostra PSP e status da config", () => {
@@ -182,9 +209,9 @@ describe("summarizeCaixaExtraOverview", () => {
     const { rows } = summarizeCaixaExtraOverview(
       baseInput({
         units: [
-          { branchId: "b2", companyId: "c2", companyName: "Zebra", branchName: "Filial B" },
-          { branchId: "b1", companyId: "c1", companyName: "Abacaxi", branchName: "Filial A" },
-          { branchId: "b3", companyId: "c1", companyName: "Abacaxi", branchName: "Filial C" },
+          { branchId: "b2", companyId: "c2", companyName: "Zebra", branchName: "Filial B", isHeadquarters: false },
+          { branchId: "b1", companyId: "c1", companyName: "Abacaxi", branchName: "Filial A", isHeadquarters: false },
+          { branchId: "b3", companyId: "c1", companyName: "Abacaxi", branchName: "Filial C", isHeadquarters: false },
         ],
       }),
     );

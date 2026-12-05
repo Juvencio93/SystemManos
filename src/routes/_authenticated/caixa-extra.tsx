@@ -26,7 +26,7 @@ export const Route = createFileRoute("/_authenticated/caixa-extra")({
       { title: "Caixa Extra | Manos Tech" },
       {
         name: "description",
-        content: "Venda de Wi-Fi por tempo via PIX: recebimento, planos e renda extra por filial.",
+        content: "Venda de Wi-Fi por tempo via PIX: recebimento, planos e renda extra por unidade.",
       },
     ],
   }),
@@ -122,7 +122,8 @@ function CaixaExtraPage() {
               <CardContent>
                 {rows.length === 0 ? (
                   <p className="py-4 text-center text-sm text-muted-foreground">
-                    Nenhuma filial cadastrada ainda.
+                    Nenhuma unidade cadastrada ainda. Cadastre uma empresa (com a sede) ou uma
+                    filial para liberar o Caixa Extra.
                   </p>
                 ) : (
                   <div className="overflow-x-auto">
@@ -130,7 +131,8 @@ function CaixaExtraPage() {
                       <TableHeader>
                         <TableRow>
                           <TableHead>Empresa</TableHead>
-                          <TableHead>Filial</TableHead>
+                          <TableHead>Unidade</TableHead>
+                          <TableHead>Tipo</TableHead>
                           <TableHead>Recebimento Pix</TableHead>
                           <TableHead className="text-right">Planos ativos</TableHead>
                           <TableHead className="text-right">Passes pagos</TableHead>
@@ -144,6 +146,11 @@ function CaixaExtraPage() {
                           <TableRow key={row.branchId}>
                             <TableCell className="font-medium">{row.companyName}</TableCell>
                             <TableCell>{row.branchName}</TableCell>
+                            <TableCell>
+                              <Badge variant="outline">
+                                {row.isHeadquarters ? "Sede" : "Filial"}
+                              </Badge>
+                            </TableCell>
                             <TableCell>
                               <span className="flex flex-wrap items-center gap-2">
                                 {pspLabel(row.pspProvider)}
@@ -169,8 +176,8 @@ function CaixaExtraPage() {
                       {totals && (
                         <TableFooter>
                           <TableRow>
-                            <TableCell colSpan={3} className="font-semibold">
-                              Total ({rows.length} {rows.length === 1 ? "filial" : "filiais"})
+                            <TableCell colSpan={4} className="font-semibold">
+                              Total ({rows.length} {rows.length === 1 ? "unidade" : "unidades"})
                             </TableCell>
                             <TableCell className="text-right font-semibold">
                               {totals.activePlans}
@@ -204,7 +211,8 @@ function CaixaExtraPage() {
           role !== "adm" && (
             <Card className="glass-panel">
               <CardContent className="py-12 text-center text-sm text-muted-foreground">
-                Nenhuma filial no seu acesso para configurar o Caixa Extra.
+                Nenhuma unidade no seu acesso para configurar o Caixa Extra. Peça ao ADM para
+                cadastrar a empresa/filial no seu acesso.
               </CardContent>
             </Card>
           )}
@@ -213,11 +221,12 @@ function CaixaExtraPage() {
           <section key={row.branchId} aria-label={`${row.companyName} — ${row.branchName}`}>
             <h2 className="mb-3 text-base font-semibold">
               {row.companyName} — {row.branchName}
+              {row.isHeadquarters ? " (Sede)" : ""}
             </h2>
             <CaixaExtraConfig
               kind="branch"
               targetId={row.branchId}
-              unitName={`${row.companyName} — ${row.branchName}`}
+              unitName={`${row.companyName} — ${row.branchName}${row.isHeadquarters ? " (Sede)" : ""}`}
               defaultOpen
             />
           </section>

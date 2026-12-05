@@ -920,15 +920,16 @@ const ZERO_TOTALS: CaixaExtraOverviewTotals = {
  * Unidades no escopo do usuário + agregados por filial (PSP, planos
  * ativos, passes pagos, receita hoje/7d/30d).
  *
- * Escopo (mesmo padrão de `resolveScope`): adm vê todas as filiais;
+ * Escopo (mesmo padrão de `resolveScope`): adm vê todas as unidades;
  * matriz só as da própria empresa; filial só a dela; revenda só as
  * empresas/filiais do próprio reseller_id (reseller da filial, ou da
  * empresa quando a filial não tem um próprio).
  *
- * A unidade é a FILIAL (a sede não tem Caixa Extra: a PR 1 configura o
- * recebimento por filial). `getPortals` não serve aqui: ele devolve itens
- * de portal (sedes + filiais + eventos) pelo client com RLS, sem os
- * agregados e sem distinguir a unidade de cobrança.
+ * A unidade é a BRANCH (filial ou sede): a empresa de uma só unidade
+ * opera o hotspot na sede, e é nela que o dono configura o Recebimento
+ * Pix. `getPortals` não serve aqui: ele devolve itens de portal (sedes +
+ * filiais + eventos) pelo client com RLS, sem os agregados e sem
+ * distinguir a unidade de cobrança.
  */
 export const listCaixaExtraOverview = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
@@ -965,8 +966,8 @@ export const listCaixaExtraOverview = createServerFn({ method: "GET" })
     const allBranches = (branches as OverviewBranchRow[] | null) ?? [];
 
     const inScope = (branch: OverviewBranchRow): boolean => {
-      // A sede (is_headquarters) não é unidade de Caixa Extra.
-      if (branch.is_headquarters) return false;
+      // A sede também é unidade de Caixa Extra: a empresa de uma só
+      // unidade opera o hotspot na sede.
       if (role === "adm") return true;
       if (role === "matriz") return branch.company_id === primaryRole.company_id;
       if (role === "filial") return branch.id === primaryRole.branch_id;
@@ -988,6 +989,7 @@ export const listCaixaExtraOverview = createServerFn({ method: "GET" })
         companyId: branch.company_id,
         companyName: getCompanyDisplayName(company ?? null),
         branchName: getBranchDisplayName(branch),
+        isHeadquarters: branch.is_headquarters === true,
       };
     });
 
