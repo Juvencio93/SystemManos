@@ -34,7 +34,12 @@
 import { randomBytes } from "node:crypto";
 
 import { decryptSecret } from "@/lib/crypto.server";
-import { getPixPspAdapter, type PixPaymentCheck, type PixPspProvider } from "@/lib/pix-psp";
+import {
+  getPixPspAdapter,
+  type EfiCredentials,
+  type PixPaymentCheck,
+  type PixPspProvider,
+} from "@/lib/pix-psp";
 
 /** QR expira em 10 min (spec §4, passo 5). */
 export const PIX_PASS_QR_MINUTES = 10;
@@ -196,13 +201,22 @@ export type BranchPixConfigRow = {
   webhook_token_encrypted: string | null;
   pix_key: string | null;
   status: string;
+  /** EFI Bank (Entrega 2): client_id/secret + certificado cifrados.
+   * Opcionais: só existem em linhas EFI (o teste do motor monta a linha
+   * sem eles e o select parcial de outras rotas também pode não trazê-los).
+   */
+  efi_client_id_encrypted?: string | null;
+  efi_client_secret_encrypted?: string | null;
+  certificate_encrypted?: string | null;
+  certificate_password_encrypted?: string | null;
+  efi_sandbox?: boolean | null;
 };
 
 export const PIX_PASS_COLUMNS =
   "id, company_id, branch_id, plan_id, plan_name, duration_minutes, download_kbps, upload_kbps, amount_cents, psp_provider, psp_payment_id, txid, last_psp_sync_at, pix_payload, pix_qr_image, status, mac_address, ip_address, device_type, rescue_code, paid_at, expires_at, qr_expires_at, refunded_at, created_at";
 
 export const PIX_CONFIG_COLUMNS =
-  "id, company_id, branch_id, psp_provider, access_token_encrypted, webhook_token_encrypted, pix_key, status";
+  "id, company_id, branch_id, psp_provider, access_token_encrypted, webhook_token_encrypted, pix_key, status, efi_client_id_encrypted, efi_client_secret_encrypted, certificate_encrypted, certificate_password_encrypted, efi_sandbox";
 
 export async function findPixPassByTxid(admin: any, txid: string): Promise<PixPassRow | null> {
   const { data, error } = await admin
@@ -377,9 +391,13 @@ export async function claimPixPassSync(admin: any, txid: string): Promise<boolea
 async function loadPspAccessToken(
   admin: any,
   pass: PixPassRow,
-): Promise<{ adapterProvider: PixPspProvider; accessToken: string } | null> {
+): Promise<{
+  adapterProvider: PixPspProvider;
+  accessToken: string;
+  efiCredentials?: EfiCredentials;
+} | null> {
   const config = await findBranchPixConfig(admin, pass.branch_id);
-  if (!config || config.status !== "active" || !config.access_token_encrypted) {
+  if (!config || config.status !== "active") {
     return null;
   }
   if (config.psp_provider !== pass.psp_provider) {
@@ -387,6 +405,36 @@ async function loadPspAccessToken(
     // válido e a confirmação usa o PSP gravado no passe (§7.1), mas o
     // token atual é do PSP novo — sem token do PSP antigo, não há como
     // confirmar. O polling/webhook registra e o suporte resolve com o txid.
+    return null;
+  }
+
+  // EFI Bank: não há token estático — o adapter obtém o OAuth2 a cada
+  // operação com o certificado + client_id/secret cifrados da filial.
+  if (config.psp_provider === "efi") {
+    try {
+      const clientId = decryptSecret(config.efi_client_id_encrypted) as string | null;
+      const clientSecret = decryptSecret(config.efi_client_secret_encrypted) as string | null;
+      const certificate = decryptSecret(config.certificate_encrypted) as string | null;
+      const certificatePassword = decryptSecret(config.certificate_password_encrypted) as
+        string | null;
+      if (!clientId || !clientSecret || !certificate) return null;
+      return {
+        adapterProvider: "efi",
+        accessToken: "",
+        efiCredentials: {
+          clientId,
+          clientSecret,
+          certificate,
+          certificatePassword,
+          sandbox: config.efi_sandbox === true,
+        },
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  if (!config.access_token_encrypted) {
     return null;
   }
   let accessToken: string | null;
@@ -445,6 +493,7 @@ export async function verifyAndSettlePixPass(
     check = await adapter.verifyPayment({
       accessToken: credentials.accessToken,
       pspPaymentId: pass.psp_payment_id,
+      ...(credentials.efiCredentials ? { efiCredentials: credentials.efiCredentials } : {}),
     });
   } catch (error) {
     console.error("[pix-pass] PSP verify error:", error);
@@ -534,6 +583,7 @@ export async function verifyAndRefundPixPass(
     check = await adapter.verifyPayment({
       accessToken: credentials.accessToken,
       pspPaymentId: pass.psp_payment_id,
+      ...(credentials.efiCredentials ? { efiCredentials: credentials.efiCredentials } : {}),
     });
   } catch (error) {
     console.error("[pix-pass] PSP refund verify error:", error);

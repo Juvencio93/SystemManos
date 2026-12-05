@@ -48,9 +48,7 @@ function emptySchedule(): ScheduleState {
   ) as ScheduleState;
 }
 
-function scheduleFromConfig(
-  autoSchedule: BranchPixConfigPublic["autoSchedule"],
-): ScheduleState {
+function scheduleFromConfig(autoSchedule: BranchPixConfigPublic["autoSchedule"]): ScheduleState {
   const state = emptySchedule();
   if (!autoSchedule) return state;
   for (const day of WEEK_DAYS) {
@@ -148,6 +146,37 @@ function friendlyToastError(error: unknown, fallback: string) {
   toast.error(looksTechnical ? fallback : message);
 }
 
+/**
+ * Lê o certificado EFI no navegador: .p12 vira base64, .pem vira texto.
+ * O conteúdo nunca é exibido — só viaja cifrado para o servidor.
+ */
+function readEfiCertificateFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("read"));
+    if (/\.pem$/i.test(file.name)) {
+      reader.onload = () => resolve(String(reader.result ?? ""));
+      reader.readAsText(file);
+      return;
+    }
+    reader.onload = () => {
+      const bytes = new Uint8Array(reader.result as ArrayBuffer);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
+      resolve(btoa(binary));
+    };
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+/** Dias até o certificado EFI vencer (null quando não há validade salva). */
+function efiCertificateDaysLeft(expiresAt: string | null | undefined): number | null {
+  if (!expiresAt) return null;
+  const ms = Date.parse(expiresAt) - Date.now();
+  if (Number.isNaN(ms)) return null;
+  return Math.ceil(ms / 86_400_000);
+}
+
 export function CaixaExtraConfig({
   kind,
   targetId,
@@ -169,12 +198,23 @@ export function CaixaExtraConfig({
   const togglePlan = useServerFn(setPaidPlanActive);
 
   const [expanded, setExpanded] = useState(defaultOpen);
-  const [provider, setProvider] = useState<"asaas" | "mercadopago">("asaas");
+  const [provider, setProvider] = useState<"asaas" | "mercadopago" | "efi">("asaas");
   const [accessToken, setAccessToken] = useState("");
   const [pixKey, setPixKey] = useState("");
   const [pixKeyError, setPixKeyError] = useState<string | null>(null);
-  const [pixKeyType, setPixKeyType] = useState<"cpf" | "cnpj" | "email" | "phone" | "random">("random");
+  const [pixKeyType, setPixKeyType] = useState<"cpf" | "cnpj" | "email" | "phone" | "random">(
+    "random",
+  );
   const [pixKeyHolder, setPixKeyHolder] = useState("");
+  // EFI Bank: client_id/secret + certificado nunca voltam do servidor —
+  // o campo só é enviado quando preenchido (vazio = preservar o salvo).
+  const [efiClientId, setEfiClientId] = useState("");
+  const [efiClientSecret, setEfiClientSecret] = useState("");
+  const [efiCertificate, setEfiCertificate] = useState("");
+  const [efiCertificateFileName, setEfiCertificateFileName] = useState("");
+  const [efiCertificatePassword, setEfiCertificatePassword] = useState("");
+  const [efiSandbox, setEfiSandbox] = useState(false);
+  const [efiCertificateError, setEfiCertificateError] = useState<string | null>(null);
   const [manualOverride, setManualOverride] = useState(false);
   const [schedule, setSchedule] = useState<ScheduleState>(emptySchedule);
   const [formLoadedFor, setFormLoadedFor] = useState<string | null>(null);
@@ -188,18 +228,38 @@ export function CaixaExtraConfig({
     queryKey,
     queryFn: () => fetchConfig({ data: { kind, targetId } }),
   });
-  const config = (data as { config?: BranchPixConfigPublic | null; plans?: PaidPlanPublic[]; migrationRequired?: boolean } | undefined)?.config ?? null;
+  const config =
+    (
+      data as
+        | {
+            config?: BranchPixConfigPublic | null;
+            plans?: PaidPlanPublic[];
+            migrationRequired?: boolean;
+          }
+        | undefined
+    )?.config ?? null;
   const plans = (data as { plans?: PaidPlanPublic[] } | undefined)?.plans ?? [];
-  const migrationRequired = Boolean((data as { migrationRequired?: boolean } | undefined)?.migrationRequired);
+  const migrationRequired = Boolean(
+    (data as { migrationRequired?: boolean } | undefined)?.migrationRequired,
+  );
 
   useEffect(() => {
     if (!config || formLoadedFor === config.id) return;
-    setProvider(config.provider === "mercadopago" ? "mercadopago" : "asaas");
+    setProvider(
+      config.provider === "mercadopago" || config.provider === "efi" ? config.provider : "asaas",
+    );
     setAccessToken("");
     setPixKey(config.pixKey ?? "");
     setPixKeyError(null);
     setPixKeyType((config.pixKeyType as typeof pixKeyType) ?? "random");
     setPixKeyHolder(config.pixKeyHolder ?? "");
+    setEfiClientId("");
+    setEfiClientSecret("");
+    setEfiCertificate("");
+    setEfiCertificateFileName("");
+    setEfiCertificatePassword("");
+    setEfiCertificateError(null);
+    setEfiSandbox(config.efiSandbox === true);
     setManualOverride(config.manualOverride);
     setSchedule(scheduleFromConfig(config.autoSchedule));
     setFormLoadedFor(config.id);
@@ -226,7 +286,16 @@ export function CaixaExtraConfig({
           pixKey,
           pixKeyType,
           pixKeyHolder: pixKeyHolder || undefined,
-          accessToken: accessToken || undefined,
+          accessToken: provider === "efi" ? undefined : accessToken || undefined,
+          ...(provider === "efi"
+            ? {
+                efiClientId: efiClientId || undefined,
+                efiClientSecret: efiClientSecret || undefined,
+                efiCertificate: efiCertificate || undefined,
+                efiCertificatePassword: efiCertificatePassword || undefined,
+                efiSandbox,
+              }
+            : {}),
           manualOverride,
           autoSchedule: scheduleToPayload(schedule),
           timezone: config?.timezone ?? "America/Sao_Paulo",
@@ -236,13 +305,21 @@ export function CaixaExtraConfig({
       }),
     onSuccess: (result: any) => {
       if (result?.manualWebhookUrl) {
-        toast.success("Configuração salva. Cole a URL do webhook no painel do Mercado Pago.");
+        toast.success(
+          provider === "efi"
+            ? "Configuração salva. Cole a URL do webhook no painel da Efí."
+            : "Configuração salva. Cole a URL do webhook no painel do Mercado Pago.",
+        );
       } else {
         toast.success("Recebimento Pix validado e salvo.");
       }
       // O token digitado não fica no campo após salvar (antes o efeito de
       // sincronização limpava; agora o invalidate não reseta mais o form).
       setAccessToken("");
+      setEfiClientSecret("");
+      setEfiCertificate("");
+      setEfiCertificateFileName("");
+      setEfiCertificatePassword("");
       invalidate();
     },
     onError: (error: Error) =>
@@ -320,7 +397,10 @@ export function CaixaExtraConfig({
       invalidate();
     },
     onError: (error: Error) =>
-      friendlyToastError(error, "Não foi possível salvar o plano. Confira os campos e tente de novo."),
+      friendlyToastError(
+        error,
+        "Não foi possível salvar o plano. Confira os campos e tente de novo.",
+      ),
   });
 
   const togglePlanMutation = useMutation({
@@ -364,8 +444,8 @@ export function CaixaExtraConfig({
           <span className="ml-auto text-primary">{expanded ? "−" : "+"}</span>
         </button>
         <CardDescription>
-          Venda acesso por tempo sem transformar o comprador em lead. O dinheiro cai direto na
-          conta do estabelecimento. {unitName}
+          Venda acesso por tempo sem transformar o comprador em lead. O dinheiro cai direto na conta
+          do estabelecimento. {unitName}
         </CardDescription>
       </CardHeader>
       {expanded && (
@@ -377,8 +457,8 @@ export function CaixaExtraConfig({
           {migrationRequired && (
             <p className="rounded-lg border border-amber-300/25 bg-amber-300/5 p-3 text-sm">
               A tabela do Caixa Extra ainda não existe no banco. Aplique a migration{" "}
-              <code>20261205120000_caixa_extra_foundation.sql</code> no SQL Editor do Supabase
-              para liberar esta tela.
+              <code>20261205120000_caixa_extra_foundation.sql</code> no SQL Editor do Supabase para
+              liberar esta tela.
             </p>
           )}
 
@@ -395,15 +475,13 @@ export function CaixaExtraConfig({
                   : ""}
               </p>
             )}
-            {config?.lastError && (
-              <p className="text-xs text-red-400">{config.lastError}</p>
-            )}
+            {config?.lastError && <p className="text-xs text-red-400">{config.lastError}</p>}
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor={`pix-provider-${targetId}`}>Provedor de pagamento</Label>
                 <Select
                   value={provider}
-                  onValueChange={(value) => setProvider(value as "asaas" | "mercadopago")}
+                  onValueChange={(value) => setProvider(value as "asaas" | "mercadopago" | "efi")}
                 >
                   <SelectTrigger id={`pix-provider-${targetId}`}>
                     <SelectValue />
@@ -421,8 +499,19 @@ export function CaixaExtraConfig({
                   </SelectContent>
                 </Select>
                 <p className="text-xs text-muted-foreground">
-                  O cliente escolhe uma das três opções. A EFI Bank chega na Entrega 2.
+                  O cliente escolhe uma das três opções. A EFI Bank exige o certificado .p12/.pem da
+                  conta Efí — é a opção mais trabalhosa de configurar.
                 </p>
+                {provider === "efi" && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setProvider("asaas")}
+                  >
+                    Trocar para Asaas (recomendado) — sem perder os planos
+                  </Button>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor={`pix-key-type-${targetId}`}>Tipo da chave Pix</Label>
@@ -465,32 +554,162 @@ export function CaixaExtraConfig({
                   placeholder="Nome do titular (opcional)"
                 />
               </div>
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor={`pix-token-${targetId}`}>Token de acesso do provedor</Label>
-                <Input
-                  id={`pix-token-${targetId}`}
-                  type="password"
-                  value={accessToken}
-                  onChange={(e) => setAccessToken(e.target.value)}
-                  placeholder={
-                    config?.hasAccessToken
-                      ? `Token salvo (${config.maskedAccessToken ?? "****"}) — cole um novo só para trocar`
-                      : "Cole o token de produção do provedor"
-                  }
-                />
+              {provider !== "efi" && (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor={`pix-token-${targetId}`}>Token de acesso do provedor</Label>
+                  <Input
+                    id={`pix-token-${targetId}`}
+                    type="password"
+                    value={accessToken}
+                    onChange={(e) => setAccessToken(e.target.value)}
+                    placeholder={
+                      config?.hasAccessToken
+                        ? `Token salvo (${config.maskedAccessToken ?? "****"}) — cole um novo só para trocar`
+                        : "Cole o token de produção do provedor"
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Use o token de <strong>produção</strong> — chave de testes é recusada. O token é
+                    cifrado antes de ir ao banco e nunca é exibido de volta.
+                  </p>
+                </div>
+              )}
+            </div>
+            {provider === "efi" && (
+              <div className="space-y-3 rounded-lg border border-border p-3">
+                <h4 className="font-semibold text-sm">Dados da EFI Bank</h4>
                 <p className="text-xs text-muted-foreground">
-                  Use o token de <strong>produção</strong> — chave de testes é recusada. O token
-                  é cifrado antes de ir ao banco e nunca é exibido de volta.
+                  Crie a aplicação no item “API” da conta Efí e gere o certificado .p12 em “Meus
+                  Certificados”. Na aplicação, marque só <strong>Cobrança</strong> (criar e
+                  consultar), <strong>QR Code</strong>, <strong>Webhook</strong> e{" "}
+                  <strong>consultar Pix</strong>.
+                </p>
+                <p className="rounded-lg border border-red-400/40 bg-red-400/10 p-2 text-xs text-red-300">
+                  Atenção: deixe <strong>desmarcado o “Envio de PIX”</strong> na aplicação Efí. Com
+                  ele marcado, o ManosTech recusa a configuração — o envio permitiria movimentar o
+                  dinheiro da conta.
+                </p>
+                {config?.hasEfiCertificate &&
+                  (() => {
+                    const daysLeft = efiCertificateDaysLeft(config.certificateExpiresAt);
+                    if (daysLeft === null) return null;
+                    if (daysLeft <= 30) {
+                      return (
+                        <p className="rounded-lg border border-amber-300/25 bg-amber-300/5 p-2 text-xs">
+                          Seu certificado EFI vence em {daysLeft} dia{daysLeft === 1 ? "" : "s"} —
+                          suba o novo certificado antes do vencimento para não parar de vender.
+                        </p>
+                      );
+                    }
+                    return (
+                      <p className="text-xs text-muted-foreground">
+                        Certificado EFI válido até{" "}
+                        {new Date(config.certificateExpiresAt as string).toLocaleDateString(
+                          "pt-BR",
+                        )}
+                        {config.efiSandbox ? " · ambiente de testes (homologação)" : ""}.
+                      </p>
+                    );
+                  })()}
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`efi-client-id-${targetId}`}>Client ID da aplicação</Label>
+                    <Input
+                      id={`efi-client-id-${targetId}`}
+                      value={efiClientId}
+                      onChange={(e) => setEfiClientId(e.target.value)}
+                      placeholder={
+                        config?.maskedEfiClientId
+                          ? `Salvo (${config.maskedEfiClientId}) — cole um novo só para trocar`
+                          : "Client ID da aplicação Efí"
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`efi-client-secret-${targetId}`}>Client Secret</Label>
+                    <Input
+                      id={`efi-client-secret-${targetId}`}
+                      type="password"
+                      value={efiClientSecret}
+                      onChange={(e) => setEfiClientSecret(e.target.value)}
+                      placeholder={
+                        config?.hasEfiCertificate
+                          ? "Salvo — cole um novo só para trocar"
+                          : "Client Secret da aplicação Efí"
+                      }
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`efi-certificate-${targetId}`}>Certificado .p12 ou .pem</Label>
+                    <Input
+                      id={`efi-certificate-${targetId}`}
+                      type="file"
+                      accept=".p12,.pfx,.pem"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setEfiCertificateError(null);
+                        try {
+                          const content = await readEfiCertificateFile(file);
+                          setEfiCertificate(content);
+                          setEfiCertificateFileName(file.name);
+                        } catch {
+                          setEfiCertificateError(
+                            "Não consegui ler esse arquivo. Confira se é o .p12 ou .pem gerado na conta Efí.",
+                          );
+                        }
+                      }}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      {efiCertificateFileName
+                        ? `Arquivo pronto para enviar: ${efiCertificateFileName}`
+                        : config?.hasEfiCertificate
+                          ? "Certificado salvo — envie um novo só para trocar."
+                          : "Baixe o certificado em “Meus Certificados” na conta Efí."}
+                    </p>
+                    {efiCertificateError && (
+                      <p className="text-xs text-red-400">{efiCertificateError}</p>
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`efi-cert-password-${targetId}`}>
+                      Senha do certificado (se tiver)
+                    </Label>
+                    <Input
+                      id={`efi-cert-password-${targetId}`}
+                      type="password"
+                      value={efiCertificatePassword}
+                      onChange={(e) => setEfiCertificatePassword(e.target.value)}
+                      placeholder="Normalmente o .p12 da Efí não tem senha"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-3">
+                  <Switch
+                    checked={efiSandbox}
+                    onCheckedChange={(checked) => setEfiSandbox(checked)}
+                  />
+                  <span className="text-sm">
+                    {efiSandbox
+                      ? "Ambiente de testes (homologação) — só para testar, sem dinheiro real."
+                      : "Ambiente de produção — dinheiro real."}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  O certificado e as chaves são cifrados antes de ir ao banco e nunca são exibidos
+                  de volta. Ao salvar, o sistema testa o certificado e as chaves na Efí e confirma
+                  que a chave Pix existe na conta.
                 </p>
               </div>
-            </div>
+            )}
             {config?.manualWebhookUrl && (
               <div className="rounded-lg border border-amber-300/25 bg-amber-300/5 p-3 text-sm">
-                <p className="font-semibold">Cole esta URL no painel do Mercado Pago</p>
+                <p className="font-semibold">
+                  Cole esta URL no painel {provider === "efi" ? "da Efí" : "do Mercado Pago"}
+                </p>
                 <p className="text-muted-foreground">
-                  O cadastro automático do webhook não foi possível. Enquanto a URL não for
-                  colada, a confirmação continua funcionando pelo botão “Já paguei, verificar
-                  agora”.
+                  O cadastro automático do webhook não foi possível. Enquanto a URL não for colada,
+                  a confirmação continua funcionando pelo botão “Já paguei, verificar agora”.
                 </p>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <code className="break-all text-xs">{config.manualWebhookUrl}</code>
@@ -520,9 +739,9 @@ export function CaixaExtraConfig({
               Validar e salvar Recebimento Pix
             </Button>
             <p className="text-xs text-muted-foreground">
-              Ao salvar, o sistema testa o token no provedor, confirma que é de produção e que
-              existe chave Pix ativa, e cadastra o webhook. Se algo falhar, nada é salvo como
-              ativo.
+              {provider === "efi"
+                ? "Ao salvar, o sistema testa o certificado e as chaves na Efí, confirma que a chave Pix existe na conta e cadastra o webhook. Se algo falhar, nada é salvo como ativo."
+                : "Ao salvar, o sistema testa o token no provedor, confirma que é de produção e que existe chave Pix ativa, e cadastra o webhook. Se algo falhar, nada é salvo como ativo."}
             </p>
           </div>
 
@@ -546,13 +765,16 @@ export function CaixaExtraConfig({
             </p>
             {config?.status !== "active" && (
               <p className="text-xs text-muted-foreground">
-                Sem o Recebimento Pix ativo, a cobrança fica só preparada — novas conexões
-                continuam no Wi-Fi grátis até o PSP ser validado.
+                Sem o Recebimento Pix ativo, a cobrança fica só preparada — novas conexões continuam
+                no Wi-Fi grátis até o PSP ser validado.
               </p>
             )}
             <div className="grid gap-2 sm:grid-cols-2">
               {WEEK_DAYS.map((day) => (
-                <div key={day.key} className="flex items-center gap-2 rounded-lg border border-border p-2">
+                <div
+                  key={day.key}
+                  className="flex items-center gap-2 rounded-lg border border-border p-2"
+                >
                   <Switch
                     checked={schedule[day.key].enabled}
                     onCheckedChange={(checked) =>
@@ -642,10 +864,12 @@ export function CaixaExtraConfig({
                 >
                   <div className="min-w-0 flex-1">
                     <p className="font-medium">
-                      {plan.name} · {formatDuration(plan.durationMinutes)} · {formatBRL(plan.amountCents)}
+                      {plan.name} · {formatDuration(plan.durationMinutes)} ·{" "}
+                      {formatBRL(plan.amountCents)}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      Download {formatSpeed(plan.downloadKbps)} · Upload {formatSpeed(plan.uploadKbps)}
+                      Download {formatSpeed(plan.downloadKbps)} · Upload{" "}
+                      {formatSpeed(plan.uploadKbps)}
                       {!plan.isActive ? " · Desativado" : ""}
                     </p>
                   </div>

@@ -14,7 +14,7 @@ import {
   PIX_PASS_LEIGO_ERRORS,
   PIX_PASS_QR_MINUTES,
 } from "@/lib/pix-pass.server";
-import { getPixPspAdapter, isPixPspProvider } from "@/lib/pix-psp";
+import { getPixPspAdapter, isPixPspProvider, type EfiCredentials } from "@/lib/pix-psp";
 
 const createBodySchema = z.object({
   branchId: z.string().uuid(),
@@ -99,7 +99,7 @@ export const Route = createFileRoute("/api/pix-pass/create")({
           const { data: config, error: configError } = await admin
             .from("branch_pix_configs")
             .select(
-              "id, company_id, branch_id, psp_provider, access_token_encrypted, pix_key, status",
+              "id, company_id, branch_id, psp_provider, access_token_encrypted, pix_key, status, efi_client_id_encrypted, efi_client_secret_encrypted, certificate_encrypted, certificate_password_encrypted, efi_sandbox",
             )
             .eq("branch_id", branchId)
             .maybeSingle();
@@ -107,21 +107,49 @@ export const Route = createFileRoute("/api/pix-pass/create")({
             configError ||
             !config ||
             config.status !== "active" ||
-            !isPixPspProvider(config.psp_provider) ||
-            config.psp_provider === "efi" ||
-            !config.access_token_encrypted
+            !isPixPspProvider(config.psp_provider)
           ) {
             return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
           }
 
-          let accessToken: string | null;
-          try {
-            accessToken = decryptSecret(config.access_token_encrypted) as string | null;
-          } catch {
-            return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
-          }
-          if (!accessToken) {
-            return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
+          // EFI Bank: sem token estático — o adapter obtém o OAuth2 a cada
+          // operação com o certificado + client_id/secret da filial.
+          let efiCredentials: EfiCredentials | null = null;
+          let accessToken: string | null = null;
+          if (config.psp_provider === "efi") {
+            try {
+              const clientId = decryptSecret(config.efi_client_id_encrypted) as string | null;
+              const clientSecret = decryptSecret(config.efi_client_secret_encrypted) as
+                string | null;
+              const certificate = decryptSecret(config.certificate_encrypted) as string | null;
+              const certificatePassword = decryptSecret(config.certificate_password_encrypted) as
+                string | null;
+              if (!clientId || !clientSecret || !certificate || !config.pix_key) {
+                return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
+              }
+              efiCredentials = {
+                clientId,
+                clientSecret,
+                certificate,
+                certificatePassword,
+                sandbox: config.efi_sandbox === true,
+              };
+              accessToken = "";
+            } catch {
+              return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
+            }
+          } else {
+            if (!config.access_token_encrypted) {
+              return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
+            }
+            try {
+              accessToken = decryptSecret(config.access_token_encrypted) as string | null;
+            } catch {
+              return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
+            }
+            if (!accessToken) {
+              return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
+            }
           }
 
           // Asaas cobra no cliente da EMPRESA (documento da filial, ou da
@@ -162,7 +190,10 @@ export const Route = createFileRoute("/api/pix-pass/create")({
               // exactOptionalPropertyTypes: só inclui quando há valor.
               ...(companyDocument ? { companyDocument } : {}),
               ...(companyName ? { companyName } : {}),
-              accessToken,
+              // A EFI exige a chave PIX de destino na criação (`PUT /v2/cob`).
+              ...(config.pix_key ? { pixKey: config.pix_key } : {}),
+              ...(efiCredentials ? { efiCredentials } : {}),
+              accessToken: accessToken ?? "",
             });
           } catch (error) {
             const message =

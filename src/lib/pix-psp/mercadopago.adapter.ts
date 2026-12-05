@@ -31,7 +31,7 @@ import type {
   PixPaymentStatus,
   PixPspAdapter,
 } from "./types";
-import { PIX_PSP_LEIGO_ERRORS, pixWebhookUrl } from "./types";
+import { PIX_PSP_LEIGO_ERRORS } from "./types";
 
 const MERCADOPAGO_API_BASE = "https://api.mercadopago.com";
 const MERCADOPAGO_USER_AGENT = "ManosTech/1.0 (Mercado Pago API; server)";
@@ -226,9 +226,11 @@ export class MercadoPagoPixPspAdapter implements PixPspAdapter {
   }): Promise<{ webhookId: string | null; manualUrl?: string }> {
     // O Mercado Pago valida o webhook com o segredo de assinatura gerado no
     // painel dele, não com um token nosso — webhookToken não é usado aqui.
+    // A URL manual é a que o chamador passou (a rota real, com a filial):
+    // nunca remontar aqui, para não exibir/cadastrar uma URL sem rota.
     const manual = {
       webhookId: null,
-      manualUrl: pixWebhookUrl("mercadopago"),
+      manualUrl: input.webhookUrl,
     };
     const appId = input.appId?.trim();
     if (!appId) return manual;
