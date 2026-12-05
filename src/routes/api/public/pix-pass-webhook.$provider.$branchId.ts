@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { storedSecretMatches } from "@/lib/crypto.server";
+import { decryptSecret, storedSecretMatches } from "@/lib/crypto.server";
 import {
   findBranchPixConfig,
   findPixPassByPspPaymentId,
@@ -10,7 +10,7 @@ import {
   verifyAndRefundPixPass,
   verifyAndSettlePixPass,
 } from "@/lib/pix-pass.server";
-import { getPixPspAdapter, isPixPspProvider } from "@/lib/pix-psp";
+import { getPixPspAdapter, isPixPspProvider, verifyLynxWebhookSignature } from "@/lib/pix-psp";
 
 function textResponse(message: string, status: number) {
   return new Response(message, {
@@ -36,7 +36,14 @@ function textResponse(message: string, status: number) {
  *   como gatilho não-confiável e a confirmação é 100% pela API
  *   (`GET /v1/payments/{id}`). A assinatura sozinha nunca bastaria (§8.2).
  * - EFI Bank: chega na Entrega 2 — 400 até lá.
+ * - LynxPix: valida o header `X-Lynx-Signature` (HMAC-SHA256 do corpo
+ *   EXATO com o segredo do webhook cifrado em repouso). Sem assinatura
+ *   válida → 401. Sem segredo guardado, o evento é gatilho não-confiável
+ *   (padrão do Mercado Pago) e a prova continua sendo a API.
  *
+ * O corpo é lido como texto cru (request.text()) antes de parsear: o
+ * HMAC da LynxPix cobre os bytes exatos enviados — parsear e
+ * re-serializar mudaria o corpo e quebraria a assinatura.
  * Todo evento é registrado em `wifi_pix_webhook_events` ANTES de
  * processar; retentativa do PSP vira `duplicate`, nunca segunda baixa.
  * Responde 200 rápido; erro de PSP vira `ignored`/`error` no log e o
@@ -65,16 +72,53 @@ export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$br
             return textResponse("Configuração de recebimento não encontrada.", 404);
           }
 
+          // Corpo cru primeiro (o HMAC da LynxPix cobre os bytes exatos).
+          let rawText: string;
           let rawBody: unknown;
           try {
-            rawBody = await request.json();
+            rawText = await request.text();
+            rawBody = JSON.parse(rawText) as unknown;
           } catch {
             return textResponse("Payload inválido.", 400);
           }
 
           // Asaas: valida o token do webhook ANTES de normalizar.
           let signatureValid: boolean | null = null;
-          if (provider === "asaas") {
+          if (provider === "lynxpix") {
+            // LynxPix: HMAC-SHA256 do corpo exato com o segredo do webhook
+            // (o mesmo segredo enviado no cadastro via API, cifrado aqui).
+            let webhookSecret: string | null = null;
+            try {
+              webhookSecret = config.webhook_token_encrypted
+                ? (decryptSecret(config.webhook_token_encrypted) as string | null)
+                : null;
+            } catch {
+              webhookSecret = null;
+            }
+            if (webhookSecret) {
+              signatureValid = verifyLynxWebhookSignature({
+                rawBodyText: rawText,
+                signatureHeader: request.headers.get("X-Lynx-Signature"),
+                secret: webhookSecret,
+              });
+              if (!signatureValid) {
+                await logPixWebhookEvent(admin, {
+                  provider,
+                  branchId,
+                  eventType: "unauthorized",
+                  pspPaymentId: null,
+                  txid: null,
+                  payload: rawBody,
+                  signatureValid: false,
+                });
+                return textResponse("Assinatura inválida.", 401);
+              }
+            } else {
+              // Sem segredo guardado, o evento é gatilho não-confiável —
+              // a prova é a API (trava 2).
+              signatureValid = false;
+            }
+          } else if (provider === "asaas") {
             const headerToken = request.headers.get("asaas-access-token");
             signatureValid = storedSecretMatches(config.webhook_token_encrypted, headerToken);
             if (!signatureValid) {
