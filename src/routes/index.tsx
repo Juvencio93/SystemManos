@@ -36,7 +36,7 @@ import {
   DeferredWifiVisitantesDemo,
 } from "@/components/app/landing-deferred";
 import { openPreSaleChat } from "@/lib/pre-sale-chat";
-import { isFrameDocumentReady } from "@/lib/iframe-ready";
+import { isFrameDocumentReady, shouldResetFrameLoaded } from "@/lib/iframe-ready";
 
 const SOCIAL_IMAGE_URL = new URL(logo, "https://manostech-system.com.br").toString();
 
@@ -271,6 +271,9 @@ function ScaledPortalFrame({
   const [scale, setScale] = useState(1);
   const [started, setStarted] = useState(eager);
   const [loaded, setLoaded] = useState(false);
+  // Último `src` visto: na troca (loop reiniciou) o overlay "Carregando
+  // portal…" precisa voltar — ver o efeito abaixo.
+  const prevSrcRef = useRef<string | null>(null);
 
   // O formulário do portal JÁ VEM no HTML (SSR): esconder o "Carregando
   // portal…" assim que o documento do iframe estiver pronto (readyState
@@ -283,7 +286,20 @@ function ScaledPortalFrame({
     if (!started) return;
     const frame = iframeRef.current;
     if (!frame) return;
-    if (isFrameDocumentReady(frame)) {
+    // Reinício do loop (troca de `src`): o overlay "Carregando portal…"
+    // volta a aparecer. Sem o reset, o `loaded` continuava true do ciclo
+    // anterior e o celular/notebook ficava num retângulo preto (#05080F)
+    // até o novo documento pintar — o "espaço em preto" depois das caixas
+    // de seleção. Na troca não confia no readyState síncrono: logo após
+    // mudar o `src` o contentDocument ainda pode ser o documento ANTIGO
+    // (complete) — o overlay sumiria antes do novo documento existir. O
+    // intervalo abaixo só libera quando o NOVO documento estiver
+    // interactive; o teto de 10s continua como rede de segurança.
+    const restarted = shouldResetFrameLoaded(prevSrcRef.current, src);
+    prevSrcRef.current = src;
+    if (restarted) {
+      setLoaded(false);
+    } else if (isFrameDocumentReady(frame)) {
       setLoaded(true);
       return;
     }

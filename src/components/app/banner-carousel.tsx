@@ -11,11 +11,12 @@ export function BannerCarousel({
   urls,
   alt,
   appearance = defaultPortalAppearance,
-  // Demonstração (mockups da landing, autoplay=1): o vídeo é renderizado
-  // como no portal real (decisão do Gabriel, 06/11) — o mockup volta a
-  // baixar o .mp4 (4MB no Boteco). O formulário continua aparecendo rápido
-  // porque o overlay "Carregando portal…" some no readyState interactive
-  // (PR #189), não no onLoad — o download do vídeo não trava o início.
+  // Demonstração (mockups da landing, autoplay=1): o slide de vídeo mostra
+  // só a foto de capa — o .mp4 (4MB no Boteco) NÃO é baixado aqui. O
+  // download pesado atrasava o primeiro quadro e deixava o banner como um
+  // retângulo cinza pulsante até a demonstração rolar o vídeo para fora da
+  // tela: parecia vídeo quebrado. No portal real o vídeo toca normalmente,
+  // com a foto de capa por baixo até o primeiro quadro chegar (ver abaixo).
   demoMode = false,
 }: {
   urls: string[];
@@ -38,9 +39,11 @@ export function BannerCarousel({
   );
 
   const currentUrl = urls[index] ?? "";
-  // O slide de vídeo é vídeo nos dois modos (demonstração e portal real):
-  // o carrossel não avança sozinho por timer — avança no onEnded do vídeo.
-  const currentIsVideo = isVideoPath(currentUrl);
+  // O slide de vídeo é vídeo SÓ no portal real. Na demonstração ele é a
+  // foto de capa (demoMode): o carrossel avança por timer como um slide de
+  // imagem — sem <video>, sem .mp4. No portal real o carrossel não avança
+  // por timer no slide de vídeo — avança no onEnded.
+  const currentIsVideo = isVideoPath(currentUrl) && !demoMode;
 
   // Pausa o video ao sair dele e retoma (do inicio, se ja terminou) ao voltar.
   useEffect(() => {
@@ -92,8 +95,8 @@ export function BannerCarousel({
   useEffect(() => {
     if (urls.length < 2) return;
     const nextUrl = urls[(index + 1) % urls.length] ?? "";
-    // Em demonstração, pré-carrega a foto de capa do próximo vídeo (o poster
-    // já vem do cache quando o <video> monta). No portal real o vídeo não é
+    // Em demonstração, pré-carrega a foto de capa do próximo vídeo (é o
+    // próprio conteúdo do slide lá). No portal real o vídeo não é
     // pré-carregado (só imagem).
     if (isVideoPath(nextUrl) && !demoMode) return;
     const preloadUrl = isVideoPath(nextUrl) ? videoPosterUrl(nextUrl) : nextUrl;
@@ -133,12 +136,24 @@ export function BannerCarousel({
         >
           {urls.map((url, currentIndex) => (
             <div key={`${url}-${currentIndex}`} className="relative aspect-[16/9] w-full shrink-0">
-              {!loadedUrls.has(url) && (
+              {!loadedUrls.has(url) && !isVideoPath(url) && (
                 <div className="absolute inset-0 animate-pulse bg-[color:var(--portal-surface-alt)]" />
               )}
-              {isVideoPath(url) ? (
-                <video
-                  src={url}
+              {isVideoPath(url) && !demoMode ? (
+                <>
+                  {/* Foto de capa por baixo do vídeo: o slide já nasce com a
+                      imagem real enquanto o .mp4 (4MB) baixa — nunca mais o
+                      retângulo cinza pulsante nem o quadro preto. O vídeo
+                      entra por cima com fade quando o primeiro quadro chega. */}
+                  <img
+                    src={videoPosterUrl(url)}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    className="absolute inset-0 h-full w-full object-cover"
+                  />
+                  <video
+                    src={url}
                   poster={videoPosterUrl(url)}
                   muted
                   loop={urls.length < 2}
@@ -180,13 +195,15 @@ export function BannerCarousel({
                       return next;
                     })
                   }
-                  className={`h-full w-full object-cover transition-opacity duration-300 ${loadedUrls.has(url) ? "opacity-100" : "opacity-0"}`}
-                />
+                  className={`relative h-full w-full object-cover transition-opacity duration-300 ${loadedUrls.has(url) ? "opacity-100" : "opacity-0"}`}
+                  />
+                </>
               ) : (
                 <img
-                // Só chega aqui quem NÃO é vídeo (vídeo cai no ramo <video>
-                // acima) — a foto é o próprio banner.
-                src={url}
+                // Imagem comum — ou a foto de capa do slide de vídeo na
+                // demonstração (demoMode): o <video> só existe no portal
+                // real; aqui o banner é a foto, sem baixar o .mp4.
+                src={isVideoPath(url) ? videoPosterUrl(url) : url}
                 alt={currentIndex === index ? alt : ""}
                 loading={currentIndex === 0 ? "eager" : "lazy"}
                 fetchPriority={currentIndex === 0 ? "high" : "auto"}
