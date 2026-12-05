@@ -26,6 +26,7 @@ import {
   type BranchPixConfigPublic,
   type PaidPlanPublic,
 } from "@/lib/caixa-extra.functions";
+import { minutesToHoursLabel, parseHoursToMinutes } from "@/lib/caixa-extra-plan-time";
 import { PIX_PSP_OPTIONS } from "@/lib/pix-psp";
 
 const WEEK_DAYS = [
@@ -82,7 +83,7 @@ function formatDuration(minutes: number) {
   if (minutes < 60) return `${minutes} min`;
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  return rest === 0 ? `${hours}h` : `${hours}h${rest}min`;
+  return rest === 0 ? `${hours} h` : `${hours} h ${rest} min`;
 }
 
 function statusLabel(status: string) {
@@ -94,20 +95,21 @@ function statusLabel(status: string) {
 
 type PlanFormState = {
   name: string;
-  durationMinutes: string;
+  /** Tempo digitado pelo cliente, em HORAS (o sistema converte para minutos). */
+  durationHours: string;
   amountReais: string;
   downloadMbps: string;
   uploadMbps: string;
 };
 
 function emptyPlanForm(): PlanFormState {
-  return { name: "", durationMinutes: "60", amountReais: "", downloadMbps: "", uploadMbps: "" };
+  return { name: "", durationHours: "1", amountReais: "", downloadMbps: "", uploadMbps: "" };
 }
 
 function planFormFromPlan(plan: PaidPlanPublic): PlanFormState {
   return {
     name: plan.name,
-    durationMinutes: String(plan.durationMinutes),
+    durationHours: minutesToHoursLabel(plan.durationMinutes),
     amountReais: (plan.amountCents / 100).toFixed(2).replace(".", ","),
     downloadMbps: plan.downloadKbps == null ? "" : String(Math.round(plan.downloadKbps / 1000)),
     uploadMbps: plan.uploadKbps == null ? "" : String(Math.round(plan.uploadKbps / 1000)),
@@ -203,8 +205,14 @@ export function CaixaExtraConfig({
     setFormLoadedFor(config.id);
   }, [config, formLoadedFor]);
 
+  // NUNCA resetar `formLoadedFor` aqui: durante o refetch a query ainda
+  // devolve a config ANTIGA, e o efeito de sincronização a usaria para
+  // apagar o que acabou de ser salvo (bug do horário, 05/12: após salvar,
+  // a tela mostrava todos os dias desativados até o reload). O formulário
+  // local é a fonte da verdade após um salvamento bem-sucedido; a
+  // sincronização só roda quando o id da config muda (outra unidade ou
+  // config criada agora).
   const invalidate = () => {
-    setFormLoadedFor(null);
     queryClient.invalidateQueries({ queryKey });
   };
 
@@ -232,6 +240,9 @@ export function CaixaExtraConfig({
       } else {
         toast.success("Recebimento Pix validado e salvo.");
       }
+      // O token digitado não fica no campo após salvar (antes o efeito de
+      // sincronização limpava; agora o invalidate não reseta mais o form).
+      setAccessToken("");
       invalidate();
     },
     onError: (error: Error) =>
@@ -280,9 +291,12 @@ export function CaixaExtraConfig({
   const planMutation = useMutation({
     mutationFn: () => {
       const amountCents = parseReais(planForm.amountReais);
-      const durationMinutes = Number.parseInt(planForm.durationMinutes, 10);
+      const durationMinutes = parseHoursToMinutes(planForm.durationHours);
       if (!amountCents) throw new Error("Informe um valor válido em reais.");
-      if (!Number.isFinite(durationMinutes) || durationMinutes < 5 || durationMinutes > 1440) {
+      if (durationMinutes == null) {
+        throw new Error("Informe o tempo em horas (ex.: 1 ou 1,5).");
+      }
+      if (durationMinutes < 5 || durationMinutes > 1440) {
         throw new Error("O tempo precisa ser de 5 minutos a 24 horas.");
       }
       const payload = {
@@ -670,14 +684,15 @@ export function CaixaExtraConfig({
                   />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor={`plan-duration-${targetId}`}>Tempo (minutos)</Label>
+                  <Label htmlFor={`plan-duration-${targetId}`}>Tempo (horas)</Label>
                   <Input
                     id={`plan-duration-${targetId}`}
-                    inputMode="numeric"
-                    value={planForm.durationMinutes}
+                    inputMode="decimal"
+                    value={planForm.durationHours}
                     onChange={(e) =>
-                      setPlanForm((prev) => ({ ...prev, durationMinutes: e.target.value }))
+                      setPlanForm((prev) => ({ ...prev, durationHours: e.target.value }))
                     }
+                    placeholder="Ex.: 1 ou 1,5"
                   />
                 </div>
                 <div className="space-y-1.5">
