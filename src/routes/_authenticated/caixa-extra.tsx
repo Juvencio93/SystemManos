@@ -41,6 +41,7 @@ function pspLabel(provider: CaixaExtraOverviewRow["pspProvider"]) {
   if (provider === "asaas") return "Asaas";
   if (provider === "mercadopago") return "Mercado Pago";
   if (provider === "efi") return "EFI Bank";
+  if (provider === "lynxpix") return "LynxPix";
   return "Não configurado";
 }
 

@@ -23,7 +23,7 @@ export type CaixaExtraOverviewUnit = {
   isHeadquarters: boolean;
 };
 
-export type CaixaExtraPspProvider = "asaas" | "mercadopago" | "efi";
+export type CaixaExtraPspProvider = "asaas" | "mercadopago" | "efi" | "lynxpix";
 
 export type CaixaExtraPspStatus = "active" | "pending" | "error" | "disabled";
 
@@ -58,7 +58,7 @@ export type CaixaExtraOverviewInput = {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function isPspProvider(value: string | null): value is CaixaExtraPspProvider {
-  return value === "asaas" || value === "mercadopago" || value === "efi";
+  return value === "asaas" || value === "mercadopago" || value === "efi" || value === "lynxpix";
 }
 
 function isPspStatus(value: string): value is CaixaExtraPspStatus {

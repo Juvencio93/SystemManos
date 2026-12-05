@@ -22,7 +22,7 @@
  * `(supabaseAdmin as any).from(...)` e tipos locais abaixo.
  *
  * O módulo `@/lib/pix-psp` (adaptadores Asaas/Mercado Pago) é a outra
- * frente da PR 1: daqui só se usam `getPixPspAdapter`, `pixWebhookUrl`,
+ * frente da PR 1: daqui só se usam `getPixPspAdapter`, `pixPassWebhookUrl`,
  * `validateCredentials` e `ensureWebhook`.
  */
 import { createServerFn } from "@tanstack/react-start";
@@ -37,7 +37,7 @@ import {
 } from "@/lib/caixa-extra-overview";
 import { decryptSecret, encryptSecret, maskStoredSecret } from "@/lib/crypto.server";
 import { getBranchDisplayName, getCompanyDisplayName } from "@/lib/name-utils";
-import { getPixPspAdapter, pixWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
+import { getPixPspAdapter, pixPassWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
 
 const targetSchema = z.object({
   kind: z.enum(["company", "branch"]),
@@ -313,11 +313,18 @@ function toPublicConfig(
 ): BranchPixConfigPublic | null {
   if (!row) return null;
   const provider: PixPspProvider =
-    row.psp_provider === "mercadopago" || row.psp_provider === "efi" ? row.psp_provider : "asaas";
+    row.psp_provider === "mercadopago" ||
+    row.psp_provider === "efi" ||
+    row.psp_provider === "lynxpix"
+      ? row.psp_provider
+      : "asaas";
   const webhookUrl = row.webhook_url ?? "";
-  // Mercado Pago com cadastro manual pendente: a UI precisa da URL para colar.
+  // Mercado Pago / LynxPix com cadastro manual pendente: a UI precisa da
+  // URL para colar.
   const pendingManualUrl =
-    provider === "mercadopago" && row.status === "pending" && !row.webhook_id
+    (provider === "mercadopago" || provider === "lynxpix") &&
+    row.status === "pending" &&
+    !row.webhook_id
       ? webhookUrl || null
       : null;
   const autoSchedule =
@@ -381,7 +388,7 @@ const autoScheduleSchema = z.object({
 });
 
 export const savePixConfigSchema = targetSchema.extend({
-  provider: z.enum(["asaas", "mercadopago"]),
+  provider: z.enum(["asaas", "mercadopago", "lynxpix"]),
   pixKey: z.string().trim().min(1, "Informe a chave Pix.").max(120),
   pixKeyType: z.enum(["cpf", "cnpj", "email", "phone", "random"]),
   pixKeyHolder: z
@@ -630,10 +637,12 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     }
 
     // Webhook: token novo a cada salvamento (32 bytes hex). A URL pública é
-    // a do helper do pix-psp (mesmo padrão de resolveSiteUrl, com fallback
-    // para o domínio de produção).
+    // a da rota real (`/api/public/pix-pass-webhook/<provider>/<branchId>`,
+    // helper do pix-psp, mesmo padrão de resolveSiteUrl, com fallback
+    // para o domínio de produção). A filial já foi exigida acima
+    // (`requireBranchId`), então o branchId existe aqui.
     const webhookToken = randomBytes(32).toString("hex");
-    const webhookUrl = pixWebhookUrl(data.provider);
+    const webhookUrl = pixPassWebhookUrl(data.provider, scope.branchId as string);
 
     let webhookId: string | null = existing?.webhook_id ?? null;
     let manualWebhookUrl: string | null = null;
@@ -651,13 +660,13 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
       );
       webhookId = result?.webhookId ?? null;
       if (result?.manualUrl) {
-        // Mercado Pago sem cadastro via API: a venda por polling continua
-        // funcionando; a UI exibe a URL para colar no painel do MP.
+        // Mercado Pago / LynxPix sem cadastro via API: a venda por polling
+        // continua funcionando; a UI exibe a URL para colar no painel do PSP.
         manualWebhookUrl = result.manualUrl;
         status = "pending";
       }
     } catch (error) {
-      if (data.provider === "mercadopago") {
+      if (data.provider === "mercadopago" || data.provider === "lynxpix") {
         webhookId = null;
         manualWebhookUrl = webhookUrl;
         status = "pending";
