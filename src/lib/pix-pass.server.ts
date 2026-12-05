@@ -34,7 +34,12 @@
 import { randomBytes } from "node:crypto";
 
 import { decryptSecret } from "@/lib/crypto.server";
-import { getPixPspAdapter, type PixPaymentCheck, type PixPspProvider } from "@/lib/pix-psp";
+import {
+  getPixPspAdapter,
+  normalizePixKeyForComparison,
+  type PixPaymentCheck,
+  type PixPspProvider,
+} from "@/lib/pix-psp";
 
 /** QR expira em 10 min (spec §4, passo 5). */
 export const PIX_PASS_QR_MINUTES = 10;
@@ -327,7 +332,8 @@ export type SettlePixPassOutcome =
         | "psp_unavailable"
         | "not_paid"
         | "amount_mismatch"
-        | "txid_mismatch";
+        | "txid_mismatch"
+        | "pix_key_mismatch";
     }
   | { outcome: "refunded" };
 
@@ -337,7 +343,7 @@ export type RefundPixPassOutcome =
   | { outcome: "ignored"; reason: string }
   | {
       outcome: "not_verified";
-      reason: "claim_lost" | "config_unavailable" | "psp_unavailable" | "not_refunded";
+      reason: "claim_lost" | "config_unavailable" | "psp_unavailable" | "not_refunded" | "pix_key_mismatch";
     };
 
 type SettleRpcResult = {
@@ -377,7 +383,7 @@ export async function claimPixPassSync(admin: any, txid: string): Promise<boolea
 async function loadPspAccessToken(
   admin: any,
   pass: PixPassRow,
-): Promise<{ adapterProvider: PixPspProvider; accessToken: string } | null> {
+): Promise<{ adapterProvider: PixPspProvider; accessToken: string; pixKey: string | null } | null> {
   const config = await findBranchPixConfig(admin, pass.branch_id);
   if (!config || config.status !== "active" || !config.access_token_encrypted) {
     return null;
@@ -396,7 +402,7 @@ async function loadPspAccessToken(
     return null;
   }
   if (!accessToken) return null;
-  return { adapterProvider: pass.psp_provider, accessToken };
+  return { adapterProvider: pass.psp_provider, accessToken, pixKey: config.pix_key };
 }
 
 /** Confere status + valor exato + txid da API do PSP contra o passe. */
@@ -410,6 +416,22 @@ export function checkPixPaymentMatchesPass(
   }
   if (check.txid !== null && check.txid !== pass.txid) return "txid_mismatch";
   return "match";
+}
+
+/**
+ * Confere a chave PIX de destino devolvida pela API do PSP contra a chave
+ * da filial (trava 2). Só a LynxPix devolve a chave hoje; sem dado de um
+ * dos lados, não há o que conferir e a prova continua sendo a consulta
+ * na conta do estabelecimento daquela filial.
+ */
+export function checkPixKeyMatches(
+  check: PixPaymentCheck,
+  expectedPixKey: string | null | undefined,
+): boolean {
+  const reported = normalizePixKeyForComparison(check.pixKey ?? null);
+  const expected = normalizePixKeyForComparison(expectedPixKey ?? null);
+  if (!reported || !expected) return true;
+  return reported === expected;
 }
 
 /**
@@ -465,6 +487,13 @@ export async function verifyAndSettlePixPass(
       );
     }
     return { outcome: "not_verified", reason: match };
+  }
+
+  if (!checkPixKeyMatches(check, credentials.pixKey)) {
+    console.error(
+      `[pix-pass] PSP check pix_key mismatch txid=${pass.txid} psp_payment_id=${pass.psp_payment_id}`,
+    );
+    return { outcome: "not_verified", reason: "pix_key_mismatch" };
   }
 
   const { data, error } = await admin.rpc("settle_pix_pass", {
@@ -542,6 +571,12 @@ export async function verifyAndRefundPixPass(
 
   if (check.status !== "refunded") {
     return { outcome: "not_verified", reason: "not_refunded" };
+  }
+  if (!checkPixKeyMatches(check, credentials.pixKey)) {
+    console.error(
+      `[pix-pass] PSP refund pix_key mismatch txid=${pass.txid} psp_payment_id=${pass.psp_payment_id}`,
+    );
+    return { outcome: "not_verified", reason: "pix_key_mismatch" };
   }
   return refundPixPassByPaymentId(admin, pass);
 }

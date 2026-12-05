@@ -1,6 +1,11 @@
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AsaasPixPspAdapter } from "./asaas.adapter";
+import {
+  LynxPixPixPspAdapter,
+  lynxPixModeFromKey,
+  verifyLynxWebhookSignature,
+} from "./lynxpix.adapter";
 import { MercadoPagoPixPspAdapter } from "./mercadopago.adapter";
 import { getPixPspAdapter, PIX_PSP_OPTIONS } from "./index";
 import { isPixPspProvider, pixPassWebhookUrl } from "./types";
@@ -516,16 +521,18 @@ describe("getPixPspAdapter / PIX_PSP_OPTIONS", () => {
   it("devolve o adapter certo por provedor", () => {
     expect(getPixPspAdapter("asaas").provider).toBe("asaas");
     expect(getPixPspAdapter("mercadopago").provider).toBe("mercadopago");
+    expect(getPixPspAdapter("lynxpix").provider).toBe("lynxpix");
   });
 
   it("efi lança erro: chega na Entrega 2", () => {
     expect(() => getPixPspAdapter("efi")).toThrow("EFI Bank chega na Entrega 2 do Caixa Extra v1.");
   });
 
-  it("EFI aparece como indisponível nas opções do painel", () => {
+  it("EFI aparece como indisponível nas opções do painel; LynxPix disponível", () => {
     expect(PIX_PSP_OPTIONS).toEqual([
       { provider: "asaas", label: "Asaas (recomendado)", available: true },
       { provider: "mercadopago", label: "Mercado Pago", available: true },
+      { provider: "lynxpix", label: "LynxPix (sem CNPJ)", available: true },
       { provider: "efi", label: "EFI Bank (em breve)", available: false },
     ]);
   });
@@ -609,5 +616,433 @@ describe("Mercado Pago verifyPayment (trava 2)", () => {
       amountCents: 1000,
       txid: "TXID-MP-222",
     });
+  });
+});
+
+describe("LynxPix no pixPassWebhookUrl", () => {
+  const branchId = "123e4567-e89b-12d3-a456-426614174000";
+
+  it("inclui a LynxPix no domínio de produção", () => {
+    vi.stubEnv("VITE_SITE_URL", "");
+    vi.stubEnv("VERCEL_URL", "");
+    expect(pixPassWebhookUrl("lynxpix", branchId)).toBe(
+      `https://manostech-system.com.br/api/public/pix-pass-webhook/lynxpix/${branchId}`,
+    );
+  });
+
+  it("reconhece a LynxPix como quarto provedor", () => {
+    expect(isPixPspProvider("lynxpix")).toBe(true);
+  });
+});
+
+describe("LynxPix validateCredentials", () => {
+  it("aceita chave de testes: sonda GET /v1/store devolve mode test", async () => {
+    const { calls } = mockFetch((url) => {
+      expect(url).toBe("https://lynxpix.cc/api/v1/store");
+      return {
+        ok: true,
+        status: 200,
+        body: { data: { mode: "test" }, error: null },
+      };
+    });
+    const adapter = new LynxPixPixPspAdapter();
+    await expect(
+      adapter.validateCredentials({ accessToken: "lynx_test_abc", pixKey: "13937551948" }),
+    ).resolves.toEqual({ ok: true, mode: "test" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("aceita chave de produção: mode live", async () => {
+    mockFetch(() => ({
+      ok: true,
+      status: 200,
+      body: { data: { mode: "live" }, error: null },
+    }));
+    const adapter = new LynxPixPixPspAdapter();
+    await expect(
+      adapter.validateCredentials({ accessToken: "lynx_live_abc" }),
+    ).resolves.toEqual({ ok: true, mode: "live" });
+  });
+
+  it("usa o header Authorization: Bearer (não X-API-Key)", async () => {
+    const { calls } = mockFetch(() => ({
+      ok: true,
+      status: 200,
+      body: { data: { mode: "test" }, error: null },
+    }));
+    const adapter = new LynxPixPixPspAdapter();
+    await adapter.validateCredentials({ accessToken: "lynx_test_abc" });
+    expect(calls).toHaveLength(1);
+    const headers = calls[0]?.init?.headers as Headers | undefined;
+    expect(headers?.get("Authorization")).toBe("Bearer lynx_test_abc");
+    expect(headers?.get("X-API-Key")).toBeNull();
+  });
+
+  it("401 vira erro leigo sem detalhe técnico", async () => {
+    mockFetch(() => ({
+      ok: false,
+      status: 401,
+      body: { data: null, error: { message: "unauthorized" } },
+    }));
+    const adapter = new LynxPixPixPspAdapter();
+    const result = await adapter.validateCredentials({ accessToken: "chave-invalida" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("API key");
+      expect(result.error).not.toContain("401");
+      expect(result.error).not.toContain("unauthorized");
+    }
+  });
+
+  it("403 (sem o escopo STORE:READ) vira erro leigo", async () => {
+    mockFetch(() => ({
+      ok: false,
+      status: 403,
+      body: { data: null, error: "forbidden" },
+    }));
+    const adapter = new LynxPixPixPspAdapter();
+    const result = await adapter.validateCredentials({ accessToken: "lynx_test_sem_escopo" });
+    expect(result.ok).toBe(false);
+  });
+
+  it("falha de rede vira erro leigo de tentar de novo", async () => {
+    mockFetch(() => ({ ok: false, status: 503, body: {} }));
+    const adapter = new LynxPixPixPspAdapter();
+    const result = await adapter.validateCredentials({ accessToken: "lynx_test_abc" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("tente de novo em instantes");
+    }
+  });
+
+  it("não chama nenhum endpoint de chaves Pix: a chave Pix não é conferida pela API", async () => {
+    const { calls } = mockFetch((url) => {
+      expect(url).not.toContain("/pix-keys");
+      expect(url).not.toContain("/charges");
+      return {
+        ok: true,
+        status: 200,
+        body: { data: { mode: "test" }, error: null },
+      };
+    });
+    const adapter = new LynxPixPixPspAdapter();
+    await expect(
+      adapter.validateCredentials({ accessToken: "lynx_test_abc", pixKey: "13937551948" }),
+    ).resolves.toEqual({ ok: true, mode: "test" });
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("lynxPixModeFromKey", () => {
+  it("deriva test/live do prefixo da chave", () => {
+    expect(lynxPixModeFromKey("lynx_test_abc")).toBe("test");
+    expect(lynxPixModeFromKey("lynx_live_abc")).toBe("live");
+    expect(lynxPixModeFromKey("outra-chave")).toBeNull();
+    expect(lynxPixModeFromKey(null)).toBeNull();
+    expect(lynxPixModeFromKey(undefined)).toBeNull();
+  });
+});
+
+describe("LynxPix createPixCharge", () => {
+  it("cria em POST /v1/pixQrCode/create com amountCents + txid em metadata e devolve brCode", async () => {
+    mockFetch((url, init) => {
+      expect(url).toBe("https://lynxpix.cc/api/v1/pixQrCode/create");
+      expect(init?.method).toBe("POST");
+      const body = parseBody(init);
+      expect(body["amountCents"]).toBe(1990);
+      expect(body["description"]).toBe("Wi-Fi 1 hora");
+      expect(typeof body["expiresIn"]).toBe("number");
+      expect(body["expiresIn"]).toBeGreaterThanOrEqual(60);
+      expect(body["expiresIn"]).toBeLessThanOrEqual(600);
+      expect(body["metadata"]).toEqual({ txid: "MT0123456789ABCDEF01234567" });
+      expect(body["txid"]).toBeUndefined();
+      return {
+        ok: true,
+        status: 201,
+        body: {
+          data: {
+            id: "chg_123",
+            kind: "pixQrCode",
+            status: "PENDING",
+            amount: 1990,
+            netAmount: 1960,
+            brCode: "000201LYNX-TESTE",
+            brCodeBase64: "data:image/png;base64,iVBORw0KGgo=",
+            devMode: true,
+            expiresAt: "2026-12-05T12:10:00.000Z",
+            createdAt: "2026-12-05T12:00:00.000Z",
+          },
+          error: null,
+        },
+      };
+    });
+    const adapter = new LynxPixPixPspAdapter();
+    const expiresAt = new Date(Date.now() + 600_000);
+    const charge = await adapter.createPixCharge({
+      amountCents: 1990,
+      txid: "MT0123456789ABCDEF01234567",
+      expiresAt,
+      description: "Wi-Fi 1 hora",
+      accessToken: "lynx_test_abc",
+    });
+    expect(charge).toEqual({
+      pspPaymentId: "chg_123",
+      txid: "MT0123456789ABCDEF01234567",
+      payload: "000201LYNX-TESTE",
+      qrCodeImage: "data:image/png;base64,iVBORw0KGgo=",
+      expiresAt,
+    });
+  });
+
+  it("valor abaixo de R$ 2,00 é recusado com mensagem leiga, sem chamar a API", async () => {
+    const { calls } = mockFetch(() => ({
+      ok: true,
+      status: 201,
+      body: { data: {}, error: null },
+    }));
+    const adapter = new LynxPixPixPspAdapter();
+    await expect(
+      adapter.createPixCharge({
+        amountCents: 100,
+        txid: "MT0123456789ABCDEF01234567",
+        expiresAt: new Date(Date.now() + 600_000),
+        accessToken: "lynx_test_abc",
+      }),
+    ).rejects.toThrow("valor mínimo");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("401 ao criar vira erro leigo de chave inválida", async () => {
+    mockFetch(() => ({
+      ok: false,
+      status: 401,
+      body: { data: null, error: { message: "unauthorized" } },
+    }));
+    const adapter = new LynxPixPixPspAdapter();
+    await expect(
+      adapter.createPixCharge({
+        amountCents: 1000,
+        txid: "MT0123456789ABCDEF01234567",
+        expiresAt: new Date(Date.now() + 600_000),
+        accessToken: "chave-invalida",
+      }),
+    ).rejects.toThrow("chave do estabelecimento parece inválida");
+  });
+});
+
+describe("LynxPix getPaymentStatus / verifyPayment (trava 2)", () => {
+  it("mapeia os status em MAIÚSCULAS: PAID→paid, REFUNDED→refunded, EXPIRED/FAILED/CANCELED→expired", async () => {
+    mockFetch((url) => {
+      const id = new URL(url).searchParams.get("id") ?? "";
+      const statusById: Record<string, string> = {
+        chg_paid: "PAID",
+        chg_refunded: "REFUNDED",
+        chg_expired: "EXPIRED",
+        chg_failed: "FAILED",
+        chg_canceled: "CANCELED",
+        chg_pending: "PENDING",
+      };
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          data: { id, status: statusById[id] ?? "PENDING", amount: 1990 },
+          error: null,
+        },
+      };
+    });
+    const adapter = new LynxPixPixPspAdapter();
+    const token = "lynx_test_abc";
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "chg_paid" }),
+    ).resolves.toBe("paid");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "chg_refunded" }),
+    ).resolves.toBe("refunded");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "chg_expired" }),
+    ).resolves.toBe("expired");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "chg_failed" }),
+    ).resolves.toBe("expired");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "chg_canceled" }),
+    ).resolves.toBe("expired");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "chg_pending" }),
+    ).resolves.toBe("pending");
+  });
+
+  it("consulta em GET /v1/pixQrCode/check?id= e devolve status + valor, sem chave Pix destino", async () => {
+    mockFetch((url) => {
+      expect(url).toBe("https://lynxpix.cc/api/v1/pixQrCode/check?id=chg_123");
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          data: {
+            id: "chg_123",
+            status: "PAID",
+            amount: 1990,
+            paidAt: "2026-12-05T12:01:00.000Z",
+            endToEndId: "E123",
+          },
+          error: null,
+        },
+      };
+    });
+    const adapter = new LynxPixPixPspAdapter();
+    await expect(
+      adapter.verifyPayment({ accessToken: "lynx_test_abc", pspPaymentId: "chg_123" }),
+    ).resolves.toEqual({
+      status: "paid",
+      amountCents: 1990,
+      txid: null,
+      pixKey: null,
+    });
+  });
+
+  it("falha da API vira erro leigo, sem detalhe técnico", async () => {
+    mockFetch(() => ({ ok: false, status: 503, body: {} }));
+    const adapter = new LynxPixPixPspAdapter();
+    await expect(
+      adapter.verifyPayment({ accessToken: "lynx_test_abc", pspPaymentId: "chg_123" }),
+    ).rejects.toThrow("Não consegui consultar o pagamento agora");
+  });
+});
+
+describe("LynxPix ensureWebhook (webhook não é necessário)", () => {
+  it("é no-op: não chama a API e devolve webhookId null", async () => {
+    const { calls } = mockFetch(() => ({
+      ok: true,
+      status: 200,
+      body: { data: [], error: null },
+    }));
+    const adapter = new LynxPixPixPspAdapter();
+    // O no-op não recebe nada: nem com os argumentos do contrato ele
+    // pode chamar a API (não há cadastro de webhook via API).
+    await expect(adapter.ensureWebhook()).resolves.toEqual({ webhookId: null });
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("LynxPix normalizeWebhookEvent", () => {
+  it("normaliza charge.paid com txid em metadata e valor", () => {
+    const adapter = new LynxPixPixPspAdapter();
+    expect(
+      adapter.normalizeWebhookEvent(
+        {
+          id: "evt_1",
+          type: "charge.paid",
+          data: {
+            id: "chg_123",
+            metadata: { txid: "MT0123456789ABCDEF01234567" },
+            amount: 1990,
+            status: "PAID",
+          },
+        },
+        new Headers(),
+      ),
+    ).toEqual({
+      pspPaymentId: "chg_123",
+      txid: "MT0123456789ABCDEF01234567",
+      amountCents: 1990,
+      status: "paid",
+      rawEventType: "charge.paid",
+    });
+  });
+
+  it("FAILED e CANCELED viram expired; REFUNDED vira refunded", () => {
+    const adapter = new LynxPixPixPspAdapter();
+    expect(
+      adapter.normalizeWebhookEvent(
+        { id: "evt_2", type: "charge.failed", data: { id: "chg_9", status: "FAILED" } },
+        new Headers(),
+      ),
+    ).toMatchObject({ pspPaymentId: "chg_9", status: "expired", rawEventType: "charge.failed" });
+    expect(
+      adapter.normalizeWebhookEvent(
+        { id: "evt_3", type: "charge.refunded", data: { id: "chg_8", status: "REFUNDED" } },
+        new Headers(),
+      ),
+    ).toMatchObject({ pspPaymentId: "chg_8", status: "refunded" });
+  });
+
+  it("sem id da cobrança retorna null", () => {
+    const adapter = new LynxPixPixPspAdapter();
+    expect(
+      adapter.normalizeWebhookEvent(
+        { id: "evt_4", type: "charge.paid", data: { status: "PAID" } },
+        new Headers(),
+      ),
+    ).toBeNull();
+    expect(adapter.normalizeWebhookEvent(null, new Headers())).toBeNull();
+  });
+});
+
+describe("verifyLynxWebhookSignature (t=<ts>,v1=<hmac> sobre ${ts}.${corpo})", () => {
+  const secret = "whsec_teste";
+  const rawBody = '{"id":"evt_1","type":"charge.paid","data":{"id":"chg_123"}}';
+  const nowMs = 1_766_000_000_000;
+  const timestamp = Math.floor(nowMs / 1000);
+  const valid = createHmac("sha256", secret).update(`${timestamp}.${rawBody}`, "utf8").digest("hex");
+  const header = `t=${timestamp},v1=${valid}`;
+
+  it("aceita a assinatura correta no formato documentado", () => {
+    expect(
+      verifyLynxWebhookSignature({ rawBodyText: rawBody, signatureHeader: header, secret, nowMs }),
+    ).toBe(true);
+  });
+
+  it("rejeita assinatura errada, corpo alterado, header ausente e formato antigo", () => {
+    const oldFormat = createHmac("sha256", secret).update(rawBody, "utf8").digest("hex");
+    expect(
+      verifyLynxWebhookSignature({
+        rawBodyText: rawBody,
+        signatureHeader: `t=${timestamp},v1=${"0".repeat(64)}`,
+        secret,
+        nowMs,
+      }),
+    ).toBe(false);
+    expect(
+      verifyLynxWebhookSignature({
+        rawBodyText: `${rawBody} `,
+        signatureHeader: header,
+        secret,
+        nowMs,
+      }),
+    ).toBe(false);
+    expect(
+      verifyLynxWebhookSignature({
+        rawBodyText: rawBody,
+        signatureHeader: null,
+        secret,
+        nowMs,
+      }),
+    ).toBe(false);
+    // Formato antigo (só o hex, sem t= e v1=) não é mais aceito.
+    expect(
+      verifyLynxWebhookSignature({
+        rawBodyText: rawBody,
+        signatureHeader: oldFormat,
+        secret,
+        nowMs,
+      }),
+    ).toBe(false);
+  });
+
+  it("rejeita timestamp fora da tolerância de 5 minutos", () => {
+    const staleTimestamp = timestamp - 6 * 60;
+    const stale = createHmac("sha256", secret)
+      .update(`${staleTimestamp}.${rawBody}`, "utf8")
+      .digest("hex");
+    expect(
+      verifyLynxWebhookSignature({
+        rawBodyText: rawBody,
+        signatureHeader: `t=${staleTimestamp},v1=${stale}`,
+        secret,
+        nowMs,
+      }),
+    ).toBe(false);
   });
 });

@@ -4,10 +4,11 @@
 # login alcance os dominios dos PSPs.
 #
 # O QUE ELE FAZ (so isso):
-#   - adiciona 5 entradas em /ip hotspot walled-garden ip (comment MANOS-PIX):
+#   - adiciona 6 entradas em /ip hotspot walled-garden ip (comment MANOS-PIX):
 #       api.asaas.com, api-sandbox.asaas.com (Asaas prod + sandbox),
 #       api.mercadopago.com (Mercado Pago),
-#       pix.api.efipay.com.br, pix-h.api.efipay.com.br (EFI prod + sandbox).
+#       pix.api.efipay.com.br, pix-h.api.efipay.com.br (EFI prod + sandbox),
+#       lynxpix.cc (LynxPix).
 #   - se a entrada ja existe, so garante action=accept e disabled=no.
 #   - idempotente: rodar 2x nao duplica nada. Imprime o resumo no log.
 #
@@ -29,11 +30,13 @@
 #     (sandbox), conferidos na documentacao oficial da EFI
 #     (dev.efipay.com.br). ATENCAO: a arquitetura citava "api.efi.com.br",
 #     que NAO e o dominio da API Pix da EFI - nao use esse dominio.
+#   - LynxPix: lynxpix.cc, conferido no adapter
+#     src/lib/pix-psp/lynxpix.adapter.ts (base https://lynxpix.cc/api/v1).
 #
 # COMO APLICAR: WinBox -> Files -> arraste este arquivo -> Terminal:
 #   /import MANOS-PIX-WALLED-GARDEN-UPDATE.rsc
 # COMO CONFERIR: /ip hotspot walled-garden ip print where comment="MANOS-PIX"
-#   (tem que listar as 5 entradas) e /log print where message~"MANOS-PIX".
+#   (tem que listar as 6 entradas) e /log print where message~"MANOS-PIX".
 # Use em Safe Mode. RouterOS v7.
 :put "MANOS-PIX-WALLED-GARDEN|BEGIN|1"
 
@@ -44,7 +47,7 @@
 
 :local pixAdded 0
 :local pixKept 0
-:foreach pixHost in={"api.asaas.com";"api-sandbox.asaas.com";"api.mercadopago.com";"pix.api.efipay.com.br";"pix-h.api.efipay.com.br"} do={
+:foreach pixHost in={"api.asaas.com";"api-sandbox.asaas.com";"api.mercadopago.com";"pix.api.efipay.com.br";"pix-h.api.efipay.com.br";"lynxpix.cc"} do={
   :if ([:len [/ip hotspot walled-garden ip find where dst-host=$pixHost]] = 0) do={
     /ip hotspot walled-garden ip add dst-host=$pixHost action=accept comment="MANOS-PIX"
     :set pixAdded ($pixAdded + 1)

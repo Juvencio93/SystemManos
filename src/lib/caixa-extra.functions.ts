@@ -3,7 +3,8 @@
  *
  * - `getBranchPixConfig` / `saveBranchPixConfig`: seção "Recebimento Pix"
  *   por filial (ARQUITETURA.md §5.4 e §8.5). Salvar = validação ativa no PSP
- *   + cadastro/refresh do webhook; nada é salvo como ativo sem validar.
+ *   + cadastro/refresh do webhook (exceto LynxPix: sem webhook, venda só
+ *   por polling — ordem do Gabriel, 05/12); nada é salvo como ativo sem validar.
  * - `createPaidPlan` / `updatePaidPlan` / `setPaidPlanActive`: editor de
  *   planos (§4.2). Desativar nunca afeta passes já vendidos (snapshot).
  * - `setPaidMode`: alterna manual/automático (§6.1) sem tocar em
@@ -25,6 +26,9 @@
  * frente da PR 1: daqui só se usam `getPixPspAdapter`, `pixPassWebhookUrl`,
  * `validateCredentials` e `ensureWebhook`.
  */
+// Import separado do bloco principal do pix-psp (mesmo módulo, outra
+// linha) para o diff desta frente não tocar na linha do webhook.
+import { lynxPixModeFromKey } from "@/lib/pix-psp";
 import { createServerFn } from "@tanstack/react-start";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -253,6 +257,13 @@ export type BranchPixConfigPublic = {
   hasAccessToken: boolean;
   maskedAccessToken: string | null;
   manualWebhookUrl?: string | null;
+  /**
+   * Ambiente da chave LynxPix ("test" | "live") — só para lynxpix.
+   * Não há coluna no banco: é derivado do prefixo da chave
+   * (lynx_test_… / lynx_live_…) a cada leitura, e confirmado pela
+   * sonda GET /v1/store no salvamento. Nulo quando desconhecido.
+   */
+  pixMode?: "test" | "live" | null;
 };
 
 export type PaidPlanPublic = {
@@ -310,12 +321,18 @@ const PLAN_COLUMNS =
 function toPublicConfig(
   row: BranchPixConfigRow | null,
   manualWebhookUrl?: string | null,
+  pixMode?: "test" | "live" | null,
 ): BranchPixConfigPublic | null {
   if (!row) return null;
   const provider: PixPspProvider =
-    row.psp_provider === "mercadopago" || row.psp_provider === "efi" ? row.psp_provider : "asaas";
+    row.psp_provider === "mercadopago" ||
+    row.psp_provider === "efi" ||
+    row.psp_provider === "lynxpix"
+      ? row.psp_provider
+      : "asaas";
   const webhookUrl = row.webhook_url ?? "";
-  // Mercado Pago com cadastro manual pendente: a UI precisa da URL para colar.
+  // Mercado Pago com cadastro manual pendente: a UI precisa da URL
+  // para colar. A LynxPix não usa webhook (venda só por polling).
   const pendingManualUrl =
     provider === "mercadopago" && row.status === "pending" && !row.webhook_id
       ? webhookUrl || null
@@ -347,6 +364,7 @@ function toPublicConfig(
     hasAccessToken: Boolean(row.access_token_encrypted),
     maskedAccessToken: maskStoredSecret(row.access_token_encrypted),
     manualWebhookUrl: manualWebhookUrl ?? pendingManualUrl,
+    pixMode: pixMode ?? null,
   };
 }
 
@@ -381,7 +399,7 @@ const autoScheduleSchema = z.object({
 });
 
 export const savePixConfigSchema = targetSchema.extend({
-  provider: z.enum(["asaas", "mercadopago"]),
+  provider: z.enum(["asaas", "mercadopago", "lynxpix"]),
   pixKey: z.string().trim().min(1, "Informe a chave Pix.").max(120),
   pixKeyType: z.enum(["cpf", "cnpj", "email", "phone", "random"]),
   pixKeyHolder: z
@@ -572,7 +590,23 @@ export const getBranchPixConfig = createServerFn({ method: "GET" })
     }
 
     return {
-      config: toPublicConfig((config as BranchPixConfigRow | null) ?? null),
+      config: toPublicConfig(
+        (config as BranchPixConfigRow | null) ?? null,
+        undefined,
+        // LynxPix: o modo (teste/produção) é derivado do prefixo da
+        // chave guardada — não há coluna no banco para ele.
+        (() => {
+          const row = config as BranchPixConfigRow | null;
+          if (!row || row.psp_provider !== "lynxpix" || !row.access_token_encrypted) {
+            return null;
+          }
+          try {
+            return lynxPixModeFromKey(decryptSecret(row.access_token_encrypted) as string | null);
+          } catch {
+            return null;
+          }
+        })(),
+      ),
       plans: ((plans as PaidPlanRow[] | null) ?? []).map(toPublicPlan),
     };
   });
@@ -606,7 +640,7 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     // Validação ativa OBRIGATÓRIA (§8.5, timeout 15 s). Falha em qualquer
     // passo → nada é salvo como ativo.
     const adapter = getPixPspAdapter(data.provider);
-    let validation: { ok: true } | { ok: false; error: string };
+    let validation: { ok: true; mode?: "test" | "live" } | { ok: false; error: string };
     try {
       validation = await withTimeout(
         adapter.validateCredentials({ accessToken: effectiveToken, pixKey: data.pixKey }),
@@ -628,6 +662,11 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
       await markPixConfigError(admin, existing, message).catch(() => undefined);
       throw new Error(message);
     }
+    // Modo do ambiente (LynxPix: "test" | "live", confirmado pela sonda
+    // GET /v1/store ou pelo prefixo da chave) — registrado na resposta
+    // para a tela exibir; não há coluna no banco para ele.
+    const validationMode: "test" | "live" | null =
+      validation.mode ?? lynxPixModeFromKey(effectiveToken);
 
     // Webhook: token novo a cada salvamento (32 bytes hex). A URL pública é
     // a da rota real (`/api/public/pix-pass-webhook/<provider>/<branchId>`,
@@ -640,36 +679,43 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     let webhookId: string | null = existing?.webhook_id ?? null;
     let manualWebhookUrl: string | null = null;
     let status: "active" | "pending" = "active";
-    try {
-      const result = await withTimeout(
-        adapter.ensureWebhook({
-          accessToken: effectiveToken,
-          webhookUrl,
-          webhookToken,
-          existingWebhookId: existing?.webhook_id ?? null,
-        }),
-        15_000,
-        "Não consegui cadastrar o aviso automático de pagamento. Tente de novo.",
-      );
-      webhookId = result?.webhookId ?? null;
-      if (result?.manualUrl) {
-        // Mercado Pago sem cadastro via API: a venda por polling continua
-        // funcionando; a UI exibe a URL para colar no painel do MP.
-        manualWebhookUrl = result.manualUrl;
-        status = "pending";
-      }
-    } catch (error) {
-      if (data.provider === "mercadopago") {
-        webhookId = null;
-        manualWebhookUrl = webhookUrl;
-        status = "pending";
-      } else {
-        const message =
-          error instanceof Error
-            ? error.message
-            : "Não consegui cadastrar o aviso automático de pagamento. Tente de novo.";
-        await markPixConfigError(admin, existing, message).catch(() => undefined);
-        throw new Error(message);
+    if (data.provider === "lynxpix") {
+      // LynxPix: sem webhook (ordem do Gabriel, 05/12) — a venda é só
+      // polling e a LynxPix não tem cadastro de webhook via API. Nada
+      // é chamado aqui e nada trava o salvamento por causa de webhook.
+      webhookId = null;
+    } else {
+      try {
+        const result = await withTimeout(
+          adapter.ensureWebhook({
+            accessToken: effectiveToken,
+            webhookUrl,
+            webhookToken,
+            existingWebhookId: existing?.webhook_id ?? null,
+          }),
+          15_000,
+          "Não consegui cadastrar o aviso automático de pagamento. Tente de novo.",
+        );
+        webhookId = result?.webhookId ?? null;
+        if (result?.manualUrl) {
+          // Mercado Pago sem cadastro via API: a venda por polling
+          // continua funcionando; a UI exibe a URL para colar no painel do PSP.
+          manualWebhookUrl = result.manualUrl;
+          status = "pending";
+        }
+      } catch (error) {
+        if (data.provider === "mercadopago") {
+          webhookId = null;
+          manualWebhookUrl = webhookUrl;
+          status = "pending";
+        } else {
+          const message =
+            error instanceof Error
+              ? error.message
+              : "Não consegui cadastrar o aviso automático de pagamento. Tente de novo.";
+          await markPixConfigError(admin, existing, message).catch(() => undefined);
+          throw new Error(message);
+        }
       }
     }
 
@@ -740,7 +786,7 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
 
     return {
       success: true,
-      config: toPublicConfig(saved, manualWebhookUrl),
+      config: toPublicConfig(saved, manualWebhookUrl, validationMode),
       manualWebhookUrl,
     };
   });

@@ -10,7 +10,7 @@
  * antes de subir para a rota ou para o painel.
  */
 
-export type PixPspProvider = "asaas" | "mercadopago" | "efi";
+export type PixPspProvider = "asaas" | "mercadopago" | "efi" | "lynxpix";
 
 export type PixPaymentStatus = "pending" | "paid" | "expired" | "refunded";
 
@@ -47,6 +47,15 @@ export interface PixPaymentCheck {
   status: PixPaymentStatus;
   amountCents: number | null;
   txid: string | null;
+  /**
+   * Chave PIX de destino da cobrança, quando a API do PSP a devolve.
+   * O motor confere contra a chave da filial antes de dar baixa
+   * (trava 2); adapters que não devolvem a chave deixam null e o
+   * motor pula a conferência — a prova continua sendo a consulta
+   * na conta do estabelecimento daquela filial. Hoje nenhum adapter
+   * devolve a chave (a LynxPix não tem endpoint para isso).
+   */
+  pixKey?: string | null;
 }
 
 export interface NormalizedPixEvent {
@@ -61,13 +70,15 @@ export interface PixPspAdapter {
   provider: PixPspProvider;
   /**
    * Validação ativa ao salvar (ARQUITETURA.md §8.5): autentica de verdade
-   * no PSP com o token informado e confirma que é token de produção.
-   * Nunca lança: devolve { ok: false, error } com mensagem leiga.
+   * no PSP com o token informado. Nunca lança: devolve { ok: false, error }
+   * com mensagem leiga. Quando o PSP distingue teste/produção, o sucesso
+   * devolve também o `mode` ("test" | "live") — a LynxPix aceita chave
+   * de testes; os demais só aceitam produção.
    */
   validateCredentials(input: {
     accessToken: string;
     pixKey?: string | null;
-  }): Promise<{ ok: true } | { ok: false; error: string }>;
+  }): Promise<{ ok: true; mode?: "test" | "live" } | { ok: false; error: string }>;
   /** Cria a cobrança PIX dinâmica. Erros lançados são mensagens leigas. */
   createPixCharge(input: PixChargeInput & { accessToken: string }): Promise<PixCharge>;
   /** Consulta o estado de uma cobrança (fallback do polling). Erros lançados são mensagens leigas. */
@@ -147,5 +158,5 @@ export function pixPassWebhookUrl(
 }
 
 export function isPixPspProvider(value: unknown): value is PixPspProvider {
-  return value === "asaas" || value === "mercadopago" || value === "efi";
+  return value === "asaas" || value === "mercadopago" || value === "efi" || value === "lynxpix";
 }
