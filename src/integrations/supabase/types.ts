@@ -417,6 +417,8 @@ export type Database = {
           branch_id: string | null
           button_text: string | null
           company_id: string
+          coupon_code: string | null
+          coupon_terms: string | null
           created_at: string
           description: string | null
           ended_at: string | null
@@ -449,6 +451,8 @@ export type Database = {
           branch_id?: string | null
           button_text?: string | null
           company_id: string
+          coupon_code?: string | null
+          coupon_terms?: string | null
           created_at?: string
           description?: string | null
           ended_at?: string | null
@@ -481,6 +485,8 @@ export type Database = {
           branch_id?: string | null
           button_text?: string | null
           company_id?: string
+          coupon_code?: string | null
+          coupon_terms?: string | null
           created_at?: string
           description?: string | null
           ended_at?: string | null

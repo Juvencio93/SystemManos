@@ -135,6 +135,8 @@ function CampaignsPage() {
     description: "",
     target: "",
     redirect_url: "",
+    coupon_code: "",
+    coupon_terms: "",
     appearance: normalizePortalAppearance(),
   });
 
@@ -221,7 +223,7 @@ function CampaignsPage() {
       const { data, error } = await supabase
         .from("campaigns")
         .select(
-          "id, name, description, status, started_at, ended_at, branch_id, event_id, company_id, logo_url, banner_urls, redirect_url, primary_color, accent_color, visual_style, logo_position, button_text, autoplay_enabled, show_arrows, show_indicators, show_progress_bar, quick_info_1, quick_info_2, quick_info_3",
+          "id, name, description, status, started_at, ended_at, branch_id, event_id, company_id, logo_url, banner_urls, redirect_url, coupon_code, coupon_terms, primary_color, accent_color, visual_style, logo_position, button_text, autoplay_enabled, show_arrows, show_indicators, show_progress_bar, quick_info_1, quick_info_2, quick_info_3",
         )
         .order("created_at", { ascending: false });
       if (error) throw error;
@@ -371,6 +373,8 @@ function CampaignsPage() {
       description: "",
       target: defaultTarget,
       redirect_url: "",
+      coupon_code: "",
+      coupon_terms: "",
       appearance: normalizePortalAppearance(),
     });
 
@@ -424,6 +428,8 @@ function CampaignsPage() {
           ? `event:${campaign.event_id}`
           : `company:${campaign.company_id}`,
       redirect_url: campaign.redirect_url ?? "",
+      coupon_code: campaign.coupon_code ?? "",
+      coupon_terms: campaign.coupon_terms ?? "",
       appearance: normalizePortalAppearance({
         primaryColor: campaign.primary_color ?? undefined,
         accentColor: campaign.accent_color ?? undefined,
@@ -607,6 +613,8 @@ function CampaignsPage() {
         company_id: companyId,
         description: parsed.description?.trim() ? parsed.description : null,
         redirect_url: parsed.redirect_url || null,
+        coupon_code: parsed.coupon_code?.trim() ? parsed.coupon_code.trim() : null,
+        coupon_terms: parsed.coupon_terms?.trim() ? parsed.coupon_terms.trim() : null,
         logo_url: finalLogoUrl as string | null,
         banner_urls: finalBannerUrls,
         primary_color: appearance.primaryColor,
@@ -991,6 +999,36 @@ function CampaignsPage() {
                       placeholder="Ex.: https://instagram.com/manostech"
                       value={form.redirect_url}
                       onChange={(e) => setForm({ ...form, redirect_url: e.target.value })}
+                    />
+                  </div>
+
+                  {/* Cupom pós-login (04/12): código exibido na tela de sucesso,
+                      depois que o visitante conecta. Sem código, a tela de
+                      sucesso fica exatamente como hoje. O cupom é só a exibição
+                      do código — não gera desconto nem valida o uso no caixa. */}
+                  <div className="space-y-2 border-t pt-4">
+                    <Label htmlFor="coupon_code">Cupom pós-login (Opcional)</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Código promocional exibido na tela de sucesso, com botão de copiar. Deixe
+                      em branco para não mostrar nada.
+                    </p>
+                    <Input
+                      id="coupon_code"
+                      placeholder="Ex.: VOLTE10"
+                      maxLength={40}
+                      value={form.coupon_code}
+                      onChange={(e) => setForm({ ...form, coupon_code: e.target.value })}
+                    />
+                    <Label htmlFor="coupon_terms">Validade / regra do cupom (Opcional)</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Texto simples exibido junto com o código. Ex.: validade e limite de uso.
+                    </p>
+                    <Input
+                      id="coupon_terms"
+                      placeholder="Ex.: Válido até 31/12/2026, uma vez por cliente."
+                      maxLength={200}
+                      value={form.coupon_terms}
+                      onChange={(e) => setForm({ ...form, coupon_terms: e.target.value })}
                     />
                   </div>
                 </section>

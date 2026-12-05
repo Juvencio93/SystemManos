@@ -72,6 +72,7 @@ export const getPortal = createServerFn({ method: "GET" })
       location: target.location,
       campaignName: target.campaignName,
       campaignDescription: target.campaignDescription,
+      coupon: target.coupon ?? null,
       logoUrl,
       bannerUrls,
       redirectUrl: target.redirectUrl,

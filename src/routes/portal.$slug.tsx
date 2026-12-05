@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { normalizeUrl, isSocialUrl } from "@/lib/url-utils";
 
 import { BannerCarousel } from "@/components/app/banner-carousel";
+import { PortalCouponBlock } from "@/components/app/portal-coupon-block";
 import { SponsorsCarousel } from "@/components/app/sponsors-carousel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -1596,6 +1597,13 @@ function PortalSuccess({
               <p className="mt-0.5 text-xs font-medium text-[color:var(--portal-muted)]">{portal.companyName}</p>
             )}
           </div>
+
+          {/* Cupom pós-login (04/12): só aparece quando a campanha tem um
+              código configurado — sem cupom, a tela de sucesso fica exatamente
+              como hoje. Não aparece quando o check-in foi bloqueado pelo
+              limite (não houve conexão liberada). Não é NPS/pesquisa: por
+              decisão do debate, a satisfação fica na régua de WhatsApp. */}
+          {!done.checkinBlocked && portal.coupon && <PortalCouponBlock coupon={portal.coupon} />}
 
           <div className="flex items-center justify-center gap-2 text-sm font-semibold text-primary">
             {/* Na demonstração o ponto pulsante parece um marcador solto antes
