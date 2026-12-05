@@ -22,6 +22,10 @@ export const campaignSchema = z.object({
   description: z.string().trim().max(600).optional(),
   target: z.string().regex(/^(company|branch|event):[0-9a-f-]{36}$/, "Selecione o local"),
   redirect_url: z.string().trim().url("URL inválida").optional().or(z.literal("")),
+  // Cupom pós-login (04/12): código exibido na tela de sucesso. Vazio = sem
+  // cupom (a tela não muda). Só exibição — não gera desconto nem valida uso.
+  coupon_code: z.string().trim().max(40, "O código do cupom tem no máximo 40 caracteres").optional(),
+  coupon_terms: z.string().trim().max(200, "A regra do cupom tem no máximo 200 caracteres").optional(),
 });
 
 export const MAX_BANNER_FILE_BYTES = MAX_CAMPAIGN_BANNER_BYTES;
@@ -305,6 +309,8 @@ export interface Campaign {
   logo_url: string | null;
   banner_urls: string[] | null;
   redirect_url: string | null;
+  coupon_code: string | null;
+  coupon_terms: string | null;
   primary_color: string | null;
   accent_color: string | null;
   visual_style: string | null;
@@ -324,6 +330,8 @@ export interface CampaignFormState {
   description: string;
   target: string;
   redirect_url: string;
+  coupon_code: string;
+  coupon_terms: string;
   appearance: PortalAppearance;
 }
 

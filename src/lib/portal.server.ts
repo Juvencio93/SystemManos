@@ -3,6 +3,7 @@ import { validateContact } from "@/lib/contact-validation.server";
 import { Json } from "@/integrations/supabase/types";
 import { z } from "zod";
 import { normalizePortalAppearance, type PortalAppearance } from "@/lib/campaign-appearance";
+import { normalizePortalCoupon, type PortalCoupon } from "@/lib/portal-coupon";
 import { normalizeSponsorDisplayType, type SponsorDisplayType } from "@/lib/campaign-sponsors";
 
 export const portalSlugSchema = z.object({ slug: z.string().trim().min(1).max(120) });
@@ -22,6 +23,12 @@ export type PortalTarget = {
   campaignId: string | null;
   campaignName: string | null; // Note: In DB this is campaigns.name, which user wants to be "Internal Name". But in Portal we should maybe NOT show it? User says: "O campo 'Nome' NÃO deve ser exibido no Portal Cativo."
   campaignDescription: string | null; // This will be "Mensagem do Portal"
+  /**
+   * Cupom pós-login (04/12): código promocional da campanha ativa, exibido
+   * na tela de sucesso. Null = sem cupom configurado (a tela não muda).
+   * Só exibição do código — não gera desconto nem valida uso.
+   */
+  coupon: PortalCoupon | null;
   logoPath: string | null;
   bannerPaths: string[];
   redirectUrl: string | null;
@@ -57,6 +64,33 @@ export type PortalSponsorRecord = {
   bannerPath: string | null;
   linkUrl: string | null;
 };
+
+/**
+ * Cupom pós-login da campanha (04/12). Consulta separada e tolerante à
+ * migration ainda não aplicada: sem as colunas `coupon_code`/`coupon_terms`
+ * a leitura falha e devolve null (sem cupom) — o portal nunca quebra por
+ * isso. Sem campanha ativa ou sem código, também é null.
+ */
+async function campaignCoupon(
+  admin: AdminClient,
+  campaignId: string | null | undefined,
+): Promise<PortalCoupon | null> {
+  if (!campaignId) return null;
+  try {
+    const { data, error } = await (admin as any)
+      .from("campaigns")
+      .select("coupon_code, coupon_terms")
+      .eq("id", campaignId)
+      .maybeSingle();
+    if (error || !data) return null;
+    return normalizePortalCoupon(
+      (data as { coupon_code?: string | null }).coupon_code,
+      (data as { coupon_terms?: string | null }).coupon_terms,
+    );
+  } catch {
+    return null;
+  }
+}
 
 /** Busca patrocinadores ativos da campanha (somente campanhas de evento). */
 async function eventSponsors(admin: AdminClient, campaignId: string | null | undefined) {
@@ -247,6 +281,7 @@ export async function resolvePortalTarget(
       campaignId: campaignData?.id ?? null,
       campaignName: campaignData?.name ?? null,
       campaignDescription: campaignData?.description ?? null,
+      coupon: await campaignCoupon(admin, campaignData?.id ?? null),
       logoPath: logoPath,
       bannerPaths: campaignData?.banner_urls ?? [],
       redirectUrl: campaignData?.redirect_url ?? null,
@@ -320,6 +355,7 @@ export async function resolvePortalTarget(
       campaignId: campaign?.id ?? null,
       campaignName: campaign?.name ?? null,
       campaignDescription: campaign?.description ?? null,
+      coupon: await campaignCoupon(admin, campaign?.id ?? null),
       logoPath: logoPath,
       bannerPaths: campaign?.banner_urls ?? [],
       redirectUrl: campaign?.redirect_url ?? null,
@@ -397,6 +433,7 @@ export async function resolvePortalTarget(
       campaignId: campaign?.id ?? null,
       campaignName: campaign?.name ?? null,
       campaignDescription: campaign?.description ?? null,
+      coupon: await campaignCoupon(admin, campaign?.id ?? null),
       logoPath: logoPath,
       bannerPaths: campaign?.banner_urls ?? [],
       redirectUrl: campaign?.redirect_url ?? null,
