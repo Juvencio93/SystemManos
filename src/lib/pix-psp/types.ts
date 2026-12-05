@@ -10,7 +10,7 @@
  * antes de subir para a rota ou para o painel.
  */
 
-export type PixPspProvider = "asaas" | "mercadopago" | "efi";
+export type PixPspProvider = "asaas" | "mercadopago" | "efi" | "lynxpix";
 
 export type PixPaymentStatus = "pending" | "paid" | "expired" | "refunded";
 
@@ -47,6 +47,14 @@ export interface PixPaymentCheck {
   status: PixPaymentStatus;
   amountCents: number | null;
   txid: string | null;
+  /**
+   * Chave PIX de destino da cobrança, quando a API do PSP a devolve
+   * (LynxPix). O motor confere contra a chave da filial antes de dar
+   * baixa (trava 2); adapters que não devolvem a chave deixam null e o
+   * motor pula a conferência — a prova continua sendo a consulta na
+   * conta do estabelecimento daquela filial.
+   */
+  pixKey?: string | null;
 }
 
 export interface NormalizedPixEvent {
@@ -115,6 +123,8 @@ export const PIX_PSP_LEIGO_ERRORS = {
   webhookFailed: "Não consegui cadastrar o aviso automático de pagamento. Tente de novo.",
   missingCompanyDocument:
     "Faltou o documento da empresa para gerar o PIX. Atualize o cadastro da empresa e tente de novo.",
+  pixKeyNotFound:
+    "Não encontrei essa chave Pix ativa na conta LynxPix. Confira a chave no painel da LynxPix e tente de novo.",
 } as const;
 
 /**
@@ -123,7 +133,7 @@ export const PIX_PSP_LEIGO_ERRORS = {
  * Mesmo padrão de resolveSiteUrl (VITE_SITE_URL, senão VERCEL_URL);
  * sem nenhuma das duas, cai no domínio de produção.
  */
-export function pixWebhookUrl(provider: "asaas" | "mercadopago"): string {
+export function pixWebhookUrl(provider: "asaas" | "mercadopago" | "lynxpix"): string {
   const explicit = process.env["VITE_SITE_URL"]?.trim();
   const base = explicit
     ? explicit.replace(/\/+$/, "")
@@ -134,5 +144,5 @@ export function pixWebhookUrl(provider: "asaas" | "mercadopago"): string {
 }
 
 export function isPixPspProvider(value: unknown): value is PixPspProvider {
-  return value === "asaas" || value === "mercadopago" || value === "efi";
+  return value === "asaas" || value === "mercadopago" || value === "efi" || value === "lynxpix";
 }
