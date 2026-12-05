@@ -2823,6 +2823,362 @@ export type Database = {
           },
         ]
       }
+      branch_pix_configs: {
+        Row: {
+          access_token_encrypted: string | null
+          auto_schedule: Json | null
+          branch_id: string
+          company_id: string
+          created_at: string
+          grace_backoff_threshold: number
+          grace_circuit_breaker_per_hour: number
+          id: string
+          last_error: string | null
+          last_validated_at: string | null
+          manual_override: boolean
+          pix_key: string | null
+          pix_key_holder: string | null
+          pix_key_type: string | null
+          psp_provider: string
+          status: string
+          timezone: string
+          updated_at: string
+          webhook_id: string | null
+          webhook_token_encrypted: string | null
+          webhook_url: string | null
+        }
+        Insert: {
+          access_token_encrypted?: string | null
+          auto_schedule?: Json | null
+          branch_id: string
+          company_id: string
+          created_at?: string
+          grace_backoff_threshold?: number
+          grace_circuit_breaker_per_hour?: number
+          id?: string
+          last_error?: string | null
+          last_validated_at?: string | null
+          manual_override?: boolean
+          pix_key?: string | null
+          pix_key_holder?: string | null
+          pix_key_type?: string | null
+          psp_provider: string
+          status?: string
+          timezone?: string
+          updated_at?: string
+          webhook_id?: string | null
+          webhook_token_encrypted?: string | null
+          webhook_url?: string | null
+        }
+        Update: {
+          access_token_encrypted?: string | null
+          auto_schedule?: Json | null
+          branch_id?: string
+          company_id?: string
+          created_at?: string
+          grace_backoff_threshold?: number
+          grace_circuit_breaker_per_hour?: number
+          id?: string
+          last_error?: string | null
+          last_validated_at?: string | null
+          manual_override?: boolean
+          pix_key?: string | null
+          pix_key_holder?: string | null
+          pix_key_type?: string | null
+          psp_provider?: string
+          status?: string
+          timezone?: string
+          updated_at?: string
+          webhook_id?: string | null
+          webhook_token_encrypted?: string | null
+          webhook_url?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "branch_pix_configs_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "branch_pix_configs_branch_id_fkey"
+            columns: ["branch_id"]
+            isOneToOne: false
+            referencedRelation: "branches"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      wifi_paid_plans: {
+        Row: {
+          amount_cents: number
+          branch_id: string
+          company_id: string
+          created_at: string
+          download_kbps: number | null
+          duration_minutes: number
+          id: string
+          is_active: boolean
+          name: string
+          updated_at: string
+          upload_kbps: number | null
+        }
+        Insert: {
+          amount_cents: number
+          branch_id: string
+          company_id: string
+          created_at?: string
+          download_kbps?: number | null
+          duration_minutes: number
+          id?: string
+          is_active?: boolean
+          name: string
+          updated_at?: string
+          upload_kbps?: number | null
+        }
+        Update: {
+          amount_cents?: number
+          branch_id?: string
+          company_id?: string
+          created_at?: string
+          download_kbps?: number | null
+          duration_minutes?: number
+          id?: string
+          is_active?: boolean
+          name?: string
+          updated_at?: string
+          upload_kbps?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "wifi_paid_plans_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "wifi_paid_plans_branch_id_fkey"
+            columns: ["branch_id"]
+            isOneToOne: false
+            referencedRelation: "branches"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      wifi_paid_passes: {
+        Row: {
+          amount_cents: number | null
+          branch_id: string
+          company_id: string
+          created_at: string
+          device_type: string | null
+          download_kbps: number | null
+          duration_minutes: number | null
+          expires_at: string | null
+          grace_count: number
+          grace_granted_at: string | null
+          id: string
+          ip_address: string | null
+          last_psp_sync_at: string | null
+          mac_address: string | null
+          paid_at: string | null
+          pix_payload: string | null
+          pix_qr_image: string | null
+          plan_id: string | null
+          plan_name: string | null
+          psp_payment_id: string | null
+          psp_provider: string
+          qr_expires_at: string | null
+          refunded_at: string | null
+          rescue_code: string | null
+          rescue_code_used_at: string | null
+          status: string
+          txid: string
+          updated_at: string
+          upload_kbps: number | null
+        }
+        Insert: {
+          amount_cents?: number | null
+          branch_id: string
+          company_id: string
+          created_at?: string
+          device_type?: string | null
+          download_kbps?: number | null
+          duration_minutes?: number | null
+          expires_at?: string | null
+          grace_count?: number
+          grace_granted_at?: string | null
+          id?: string
+          ip_address?: string | null
+          last_psp_sync_at?: string | null
+          mac_address?: string | null
+          paid_at?: string | null
+          pix_payload?: string | null
+          pix_qr_image?: string | null
+          plan_id?: string | null
+          plan_name?: string | null
+          psp_payment_id?: string | null
+          psp_provider: string
+          qr_expires_at?: string | null
+          refunded_at?: string | null
+          rescue_code?: string | null
+          rescue_code_used_at?: string | null
+          status?: string
+          txid: string
+          updated_at?: string
+          upload_kbps?: number | null
+        }
+        Update: {
+          amount_cents?: number | null
+          branch_id?: string
+          company_id?: string
+          created_at?: string
+          device_type?: string | null
+          download_kbps?: number | null
+          duration_minutes?: number | null
+          expires_at?: string | null
+          grace_count?: number
+          grace_granted_at?: string | null
+          id?: string
+          ip_address?: string | null
+          last_psp_sync_at?: string | null
+          mac_address?: string | null
+          paid_at?: string | null
+          pix_payload?: string | null
+          pix_qr_image?: string | null
+          plan_id?: string | null
+          plan_name?: string | null
+          psp_payment_id?: string | null
+          psp_provider?: string
+          qr_expires_at?: string | null
+          refunded_at?: string | null
+          rescue_code?: string | null
+          rescue_code_used_at?: string | null
+          status?: string
+          txid?: string
+          updated_at?: string
+          upload_kbps?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "wifi_paid_passes_company_id_fkey"
+            columns: ["company_id"]
+            isOneToOne: false
+            referencedRelation: "companies"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "wifi_paid_passes_branch_id_fkey"
+            columns: ["branch_id"]
+            isOneToOne: false
+            referencedRelation: "branches"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "wifi_paid_passes_plan_id_fkey"
+            columns: ["plan_id"]
+            isOneToOne: false
+            referencedRelation: "wifi_paid_plans"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      wifi_paid_charges: {
+        Row: {
+          amount_cents: number
+          created_at: string
+          id: string
+          paid_at: string | null
+          pass_id: string
+          psp_payment_id: string | null
+          txid: string | null
+          updated_at: string
+        }
+        Insert: {
+          amount_cents: number
+          created_at?: string
+          id?: string
+          paid_at?: string | null
+          pass_id: string
+          psp_payment_id?: string | null
+          txid?: string | null
+          updated_at?: string
+        }
+        Update: {
+          amount_cents?: number
+          created_at?: string
+          id?: string
+          paid_at?: string | null
+          pass_id?: string
+          psp_payment_id?: string | null
+          txid?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "wifi_paid_charges_pass_id_fkey"
+            columns: ["pass_id"]
+            isOneToOne: false
+            referencedRelation: "wifi_paid_passes"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      wifi_pix_webhook_events: {
+        Row: {
+          branch_id: string | null
+          created_at: string
+          event_type: string | null
+          id: string
+          payload: Json | null
+          processed_at: string | null
+          processing_result: string | null
+          psp_payment_id: string | null
+          psp_provider: string
+          signature_valid: boolean | null
+          txid: string | null
+          updated_at: string
+        }
+        Insert: {
+          branch_id?: string | null
+          created_at?: string
+          event_type?: string | null
+          id?: string
+          payload?: Json | null
+          processed_at?: string | null
+          processing_result?: string | null
+          psp_payment_id?: string | null
+          psp_provider: string
+          signature_valid?: boolean | null
+          txid?: string | null
+          updated_at?: string
+        }
+        Update: {
+          branch_id?: string | null
+          created_at?: string
+          event_type?: string | null
+          id?: string
+          payload?: Json | null
+          processed_at?: string | null
+          processing_result?: string | null
+          psp_payment_id?: string | null
+          psp_provider?: string
+          signature_valid?: boolean | null
+          txid?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "wifi_pix_webhook_events_branch_id_fkey"
+            columns: ["branch_id"]
+            isOneToOne: false
+            referencedRelation: "branches"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
     }
     Views: {
       [_ in never]: never
@@ -2871,6 +3227,7 @@ export type Database = {
         Args: { _company_id: string }
         Returns: Json
       }
+      generate_pix_rescue_code: { Args: never; Returns: string }
       has_role: {
         Args: {
           _role: Database["public"]["Enums"]["app_role"]
@@ -2955,6 +3312,15 @@ export type Database = {
           covered_until: string
           pending_count: number
         }[]
+      }
+      settle_pix_pass: {
+        Args: {
+          p_amount_cents: number
+          p_paid_at?: string
+          p_psp_payment_id: string
+          p_txid: string
+        }
+        Returns: Json
       }
       reset_daily_ai_usage: { Args: never; Returns: undefined }
     }

@@ -1,0 +1,871 @@
+/**
+ * Caixa Extra v1 — server functions do painel (PR 1: fundação).
+ *
+ * - `getBranchPixConfig` / `saveBranchPixConfig`: seção "Recebimento Pix"
+ *   por filial (ARQUITETURA.md §5.4 e §8.5). Salvar = validação ativa no PSP
+ *   + cadastro/refresh do webhook; nada é salvo como ativo sem validar.
+ * - `createPaidPlan` / `updatePaidPlan` / `setPaidPlanActive`: editor de
+ *   planos (§4.2). Desativar nunca afeta passes já vendidos (snapshot).
+ * - `setPaidMode`: alterna manual/automático (§6.1) sem tocar em
+ *   `hotspot_configs` — modo e agenda moram na config de PIX (§4.1).
+ *
+ * Segredos (ARQUITETURA.md §8.1, padrão `crypto.server.ts`): o token do PSP
+ * e o token do webhook são cifrados com `encryptSecret()` antes de ir ao
+ * banco e NUNCA voltam à UI — só `hasAccessToken` + `maskedAccessToken`.
+ * A chave PIX é dado de pagamento e pode ser exibida; por isso ela é
+ * gravada em claro (o adapter Asaas da plataforma cifra a dele, mas aqui
+ * o tipo público expõe `pixKey` e a arquitetura §4.1 a classifica como
+ * exibível).
+ *
+ * As tabelas (`branch_pix_configs`, `wifi_paid_plans`) e os tipos gerados
+ * chegam na migration da PR 1 (outra frente); por isso os acessos usam
+ * `(supabaseAdmin as any).from(...)` e tipos locais abaixo.
+ *
+ * O módulo `@/lib/pix-psp` (adaptadores Asaas/Mercado Pago) é a outra
+ * frente da PR 1: daqui só se usam `getPixPspAdapter`, `pixWebhookUrl`,
+ * `validateCredentials` e `ensureWebhook`.
+ */
+import { createServerFn } from "@tanstack/react-start";
+import { randomBytes } from "node:crypto";
+import { z } from "zod";
+
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { decryptSecret, encryptSecret, maskStoredSecret } from "@/lib/crypto.server";
+import { getPixPspAdapter, pixWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
+
+const targetSchema = z.object({
+  kind: z.enum(["company", "branch"]),
+  targetId: z.string().uuid(),
+});
+
+type Scope = {
+  companyId: string;
+  branchId: string | null;
+  role: "adm" | "matriz" | "filial" | "revenda";
+};
+
+type UserRoleRow = {
+  role: Scope["role"];
+  company_id: string | null;
+  branch_id: string | null;
+  reseller_id: string | null;
+};
+
+const ROLE_PRIORITY = ["adm", "matriz", "filial", "revenda"] as const;
+
+/**
+ * Escopo de acesso do painel (mesmo padrão de `hotspot-config.functions.ts`,
+ * adaptado): adm pode tudo; matriz só a própria company; filial só a própria
+ * branch; revenda só empresas/filiais do próprio reseller_id.
+ */
+async function resolveScope(userId: string, target: z.infer<typeof targetSchema>): Promise<Scope> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+  let companyId = target.targetId;
+  let branchId: string | null = null;
+  let targetResellerId: string | null = null;
+
+  if (target.kind === "company") {
+    const { data: company, error } = await supabaseAdmin
+      .from("companies")
+      .select("id, reseller_id")
+      .eq("id", target.targetId)
+      .maybeSingle();
+    if (error || !company) throw new Error("Matriz não encontrada.");
+    targetResellerId = company.reseller_id;
+  } else {
+    const { data: branch, error } = await supabaseAdmin
+      .from("branches")
+      .select("id, company_id, reseller_id")
+      .eq("id", target.targetId)
+      .maybeSingle();
+    if (error || !branch) throw new Error("Filial não encontrada.");
+    companyId = branch.company_id;
+    branchId = branch.id;
+    targetResellerId = branch.reseller_id;
+    if (!targetResellerId) {
+      const { data: company } = await supabaseAdmin
+        .from("companies")
+        .select("reseller_id")
+        .eq("id", branch.company_id)
+        .maybeSingle();
+      targetResellerId = company?.reseller_id ?? null;
+    }
+  }
+
+  const { data: roles, error: rolesError } = await supabaseAdmin
+    .from("user_roles")
+    .select("role, company_id, branch_id, reseller_id")
+    .eq("user_id", userId);
+  if (rolesError) throw new Error("Não foi possível validar as permissões.");
+
+  const primaryRole = ([...(roles ?? [])] as UserRoleRow[]).sort(
+    (a, b) => ROLE_PRIORITY.indexOf(a.role) - ROLE_PRIORITY.indexOf(b.role),
+  )[0];
+
+  if (!primaryRole) throw new Error("Usuário sem perfil de acesso configurado.");
+
+  const allowed =
+    primaryRole.role === "adm" ||
+    (primaryRole.role === "matriz" && primaryRole.company_id === companyId) ||
+    (primaryRole.role === "filial" && primaryRole.branch_id === branchId) ||
+    (primaryRole.role === "revenda" &&
+      Boolean(primaryRole.reseller_id) &&
+      primaryRole.reseller_id === targetResellerId);
+
+  if (!allowed) {
+    throw new Error("Sem permissão para acessar o Caixa Extra desta unidade.");
+  }
+
+  return { companyId, branchId, role: primaryRole.role };
+}
+
+/**
+ * As tabelas do Caixa Extra têm `branch_id` NOT NULL (1 linha por filial):
+ * escrita sem filial não tem onde gravar. A leitura com `kind: "company"`
+ * devolve vazio (sem config = sem Caixa Extra); a escrita exige a filial.
+ */
+function requireBranchId(scope: Scope): string {
+  if (!scope.branchId) {
+    throw new Error("Escolha uma filial para configurar o Recebimento Pix.");
+  }
+  return scope.branchId;
+}
+
+function assertCanSavePixConfig(scope: Scope) {
+  if (scope.role === "filial") {
+    throw new Error("A configuração de recebimento é definida pela Matriz.");
+  }
+}
+
+function assertCanManagePlans(scope: Scope) {
+  if (scope.role === "filial") {
+    throw new Error("Os planos são definidos pela Matriz.");
+  }
+}
+
+/** Erro de tabela ausente (mesmo padrão de `asaas-integration.functions.ts`). */
+function isMissingCaixaExtraTable(error: unknown): boolean {
+  const source =
+    error && typeof error === "object"
+      ? [
+          (error as { message?: unknown }).message,
+          (error as { details?: unknown }).details,
+          (error as { hint?: unknown }).hint,
+          (error as { code?: unknown }).code,
+          JSON.stringify(error),
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : String(error || "");
+
+  const message = source.toLowerCase();
+  const mentionsTable =
+    message.includes("branch_pix_configs") || message.includes("wifi_paid_plans");
+  return (
+    message.includes("42p01") ||
+    message.includes("pgrst205") ||
+    (mentionsTable &&
+      (message.includes("schema cache") ||
+        message.includes("does not exist") ||
+        message.includes("could not find the table")))
+  );
+}
+
+function missingTableError(): Error {
+  return new Error(
+    "A estrutura do Caixa Extra ainda não foi aplicada no banco. Publique/aplique as migrations do projeto e tente novamente.",
+  );
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const code = (error as { code?: unknown }).code;
+  const message = String((error as { message?: unknown }).message ?? "").toLowerCase();
+  return code === "23505" || message.includes("duplicate key");
+}
+
+/** Timeout da validação ativa (§8.5: 15 s, server-side, síncrona). */
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+function assertValidTimezone(timezone: string) {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone });
+  } catch {
+    throw new Error("Fuso horário inválido.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tipos públicos (sem segredos)
+// ---------------------------------------------------------------------------
+
+export type BranchPixConfigPublic = {
+  id: string;
+  provider: PixPspProvider;
+  pixKey: string | null;
+  pixKeyType: string | null;
+  pixKeyHolder: string | null;
+  status: string;
+  lastValidatedAt: string | null;
+  lastError: string | null;
+  manualOverride: boolean;
+  autoSchedule: Record<string, { open: string; close: string }> | null;
+  timezone: string;
+  graceCircuitBreakerPerHour: number;
+  graceBackoffThreshold: number;
+  webhookUrl: string;
+  webhookId: string | null;
+  hasAccessToken: boolean;
+  maskedAccessToken: string | null;
+  manualWebhookUrl?: string | null;
+};
+
+export type PaidPlanPublic = {
+  id: string;
+  name: string;
+  durationMinutes: number;
+  amountCents: number;
+  downloadKbps: number | null;
+  uploadKbps: number | null;
+  isActive: boolean;
+};
+
+type BranchPixConfigRow = {
+  id: string;
+  company_id: string;
+  branch_id: string;
+  psp_provider: string;
+  access_token_encrypted: string | null;
+  pix_key: string | null;
+  pix_key_type: string | null;
+  pix_key_holder: string | null;
+  webhook_id: string | null;
+  webhook_url: string | null;
+  status: string;
+  last_validated_at: string | null;
+  last_error: string | null;
+  manual_override: boolean;
+  auto_schedule: unknown;
+  timezone: string | null;
+  grace_circuit_breaker_per_hour: number | null;
+  grace_backoff_threshold: number | null;
+};
+
+type PaidPlanRow = {
+  id: string;
+  company_id: string;
+  branch_id: string;
+  name: string;
+  duration_minutes: number;
+  amount_cents: number;
+  download_kbps: number | null;
+  upload_kbps: number | null;
+  is_active: boolean;
+};
+
+const PIX_CONFIG_COLUMNS =
+  "id, company_id, branch_id, psp_provider, access_token_encrypted, pix_key, pix_key_type, pix_key_holder, webhook_id, webhook_url, status, last_validated_at, last_error, manual_override, auto_schedule, timezone, grace_circuit_breaker_per_hour, grace_backoff_threshold";
+
+const PLAN_COLUMNS =
+  "id, company_id, branch_id, name, duration_minutes, amount_cents, download_kbps, upload_kbps, is_active";
+
+function toPublicConfig(
+  row: BranchPixConfigRow | null,
+  manualWebhookUrl?: string | null,
+): BranchPixConfigPublic | null {
+  if (!row) return null;
+  const provider: PixPspProvider =
+    row.psp_provider === "mercadopago" || row.psp_provider === "efi" ? row.psp_provider : "asaas";
+  const webhookUrl = row.webhook_url ?? "";
+  // Mercado Pago com cadastro manual pendente: a UI precisa da URL para colar.
+  const pendingManualUrl =
+    provider === "mercadopago" && row.status === "pending" && !row.webhook_id
+      ? webhookUrl || null
+      : null;
+  const autoSchedule =
+    row.auto_schedule && typeof row.auto_schedule === "object" && !Array.isArray(row.auto_schedule)
+      ? (row.auto_schedule as BranchPixConfigPublic["autoSchedule"])
+      : null;
+  return {
+    id: row.id,
+    provider,
+    pixKey: row.pix_key,
+    pixKeyType: row.pix_key_type,
+    pixKeyHolder: row.pix_key_holder,
+    status: row.status,
+    lastValidatedAt: row.last_validated_at,
+    lastError: row.last_error,
+    manualOverride: row.manual_override,
+    autoSchedule,
+    timezone: row.timezone || "America/Sao_Paulo",
+    graceCircuitBreakerPerHour:
+      typeof row.grace_circuit_breaker_per_hour === "number"
+        ? row.grace_circuit_breaker_per_hour
+        : 25,
+    graceBackoffThreshold:
+      typeof row.grace_backoff_threshold === "number" ? row.grace_backoff_threshold : 5,
+    webhookUrl,
+    webhookId: row.webhook_id,
+    hasAccessToken: Boolean(row.access_token_encrypted),
+    maskedAccessToken: maskStoredSecret(row.access_token_encrypted),
+    manualWebhookUrl: manualWebhookUrl ?? pendingManualUrl,
+  };
+}
+
+function toPublicPlan(row: PaidPlanRow): PaidPlanPublic {
+  return {
+    id: row.id,
+    name: row.name,
+    durationMinutes: row.duration_minutes,
+    amountCents: row.amount_cents,
+    downloadKbps: row.download_kbps,
+    uploadKbps: row.upload_kbps,
+    isActive: row.is_active,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Validadores
+// ---------------------------------------------------------------------------
+
+const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Horário inválido. Use HH:MM.");
+
+const dayWindowSchema = z.object({ open: timeSchema, close: timeSchema });
+
+const autoScheduleSchema = z.object({
+  mon: dayWindowSchema.optional(),
+  tue: dayWindowSchema.optional(),
+  wed: dayWindowSchema.optional(),
+  thu: dayWindowSchema.optional(),
+  fri: dayWindowSchema.optional(),
+  sat: dayWindowSchema.optional(),
+  sun: dayWindowSchema.optional(),
+});
+
+const savePixConfigSchema = targetSchema.extend({
+  provider: z.enum(["asaas", "mercadopago"]),
+  pixKey: z.string().trim().min(1, "Informe a chave Pix.").max(120),
+  pixKeyType: z.enum(["cpf", "cnpj", "email", "phone", "random"]),
+  pixKeyHolder: z
+    .string()
+    .trim()
+    .max(120)
+    .optional()
+    .transform((value) => value || null),
+  // Vazio/ausente = preservar o token cifrado já salvo (nunca apagar).
+  // Quando informado, precisa ter ao menos 10 caracteres.
+  accessToken: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .transform((value) => value || null)
+    .refine(
+      (value) => value === null || value.length >= 10,
+      "O token de acesso parece incompleto.",
+    ),
+  manualOverride: z.boolean(),
+  autoSchedule: autoScheduleSchema.optional(),
+  timezone: z.string().trim().min(1).max(80).default("America/Sao_Paulo"),
+  graceCircuitBreakerPerHour: z.number().int().min(5).max(100).default(25),
+  graceBackoffThreshold: z.number().int().min(1).max(20).default(5),
+});
+
+const planFieldsSchema = {
+  name: z.string().trim().min(1, "Informe o nome do plano.").max(80),
+  durationMinutes: z.number().int().min(5).max(1440),
+  amountCents: z.number().int().gt(0, "O valor precisa ser maior que zero."),
+  downloadKbps: z
+    .number()
+    .int()
+    .min(64)
+    .max(1000000)
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
+  uploadKbps: z
+    .number()
+    .int()
+    .min(64)
+    .max(1000000)
+    .nullable()
+    .optional()
+    .transform((value) => value ?? null),
+};
+
+const createPlanSchema = targetSchema.extend(planFieldsSchema);
+
+const updatePlanSchema = targetSchema
+  .extend({ planId: z.string().uuid() })
+  .extend(planFieldsSchema);
+
+const setPlanActiveSchema = targetSchema.extend({
+  planId: z.string().uuid(),
+  isActive: z.boolean(),
+});
+
+const setPaidModeSchema = targetSchema.extend({
+  manualOverride: z.boolean(),
+  // undefined = manter; null = limpar a agenda.
+  autoSchedule: autoScheduleSchema.nullable().optional(),
+  timezone: z.string().trim().min(1).max(80).optional(),
+});
+
+// ---------------------------------------------------------------------------
+// Consultas internas
+// ---------------------------------------------------------------------------
+
+async function findPixConfig(admin: any, scope: Scope): Promise<BranchPixConfigRow | null> {
+  let query = admin
+    .from("branch_pix_configs")
+    .select(PIX_CONFIG_COLUMNS)
+    .eq("company_id", scope.companyId);
+  query = scope.branchId ? query.eq("branch_id", scope.branchId) : query.is("branch_id", null);
+  const { data, error } = await query.maybeSingle();
+  if (error) {
+    if (isMissingCaixaExtraTable(error)) throw missingTableError();
+    throw new Error("Não foi possível localizar a configuração atual.");
+  }
+  return (data as BranchPixConfigRow | null) ?? null;
+}
+
+/** Registra a falha na linha existente (§8.5: `last_error` registrado). */
+async function markPixConfigError(
+  admin: any,
+  existing: BranchPixConfigRow | null,
+  message: string,
+): Promise<void> {
+  if (!existing) return;
+  await admin
+    .from("branch_pix_configs")
+    .update({ status: "error", last_error: message, updated_at: new Date().toISOString() })
+    .eq("id", existing.id);
+}
+
+async function findPlanInScope(
+  admin: any,
+  scope: Scope,
+  planId: string,
+): Promise<PaidPlanRow | null> {
+  const { data, error } = await admin
+    .from("wifi_paid_plans")
+    .select(PLAN_COLUMNS)
+    .eq("id", planId)
+    .eq("company_id", scope.companyId)
+    .eq("branch_id", scope.branchId as string)
+    .maybeSingle();
+  if (error) {
+    if (isMissingCaixaExtraTable(error)) throw missingTableError();
+    throw new Error("Não foi possível localizar o plano.");
+  }
+  return (data as PaidPlanRow | null) ?? null;
+}
+
+async function findActivePlanByName(
+  admin: any,
+  scope: Scope,
+  name: string,
+  excludeId: string | null,
+): Promise<{ id: string } | null> {
+  let query = admin
+    .from("wifi_paid_plans")
+    .select("id")
+    .eq("company_id", scope.companyId)
+    .eq("branch_id", scope.branchId as string)
+    .eq("name", name)
+    .eq("is_active", true);
+  if (excludeId) query = query.neq("id", excludeId);
+  const { data, error } = await query.maybeSingle();
+  if (error) {
+    if (isMissingCaixaExtraTable(error)) throw missingTableError();
+    throw new Error("Não foi possível verificar os planos existentes.");
+  }
+  return (data as { id: string } | null) ?? null;
+}
+
+function assertNoActivePlanWithName(duplicate: { id: string } | null) {
+  if (duplicate) {
+    throw new Error("Já existe um plano ativo com esse nome.");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Recebimento Pix
+// ---------------------------------------------------------------------------
+
+export const getBranchPixConfig = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => targetSchema.parse(data))
+  .handler(async ({ data, context }) => {
+    const scope = await resolveScope(context.userId, data);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+
+    let configQuery = admin
+      .from("branch_pix_configs")
+      .select(PIX_CONFIG_COLUMNS)
+      .eq("company_id", scope.companyId);
+    configQuery = scope.branchId
+      ? configQuery.eq("branch_id", scope.branchId)
+      : configQuery.is("branch_id", null);
+    const { data: config, error: configError } = await configQuery.maybeSingle();
+    if (configError) {
+      if (isMissingCaixaExtraTable(configError)) {
+        return { config: null, plans: [], migrationRequired: true };
+      }
+      throw new Error("Não foi possível carregar a configuração de recebimento.");
+    }
+
+    let plansQuery = admin
+      .from("wifi_paid_plans")
+      .select(PLAN_COLUMNS)
+      .eq("company_id", scope.companyId);
+    plansQuery = scope.branchId
+      ? plansQuery.eq("branch_id", scope.branchId)
+      : plansQuery.is("branch_id", null);
+    const { data: plans, error: plansError } = await plansQuery.order("amount_cents", {
+      ascending: true,
+    });
+    if (plansError) {
+      if (isMissingCaixaExtraTable(plansError)) {
+        return { config: null, plans: [], migrationRequired: true };
+      }
+      throw new Error("Não foi possível carregar os planos pagos.");
+    }
+
+    return {
+      config: toPublicConfig((config as BranchPixConfigRow | null) ?? null),
+      plans: ((plans as PaidPlanRow[] | null) ?? []).map(toPublicPlan),
+    };
+  });
+
+export const saveBranchPixConfig = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => savePixConfigSchema.parse(data))
+  .handler(async ({ data, context }) => {
+    const scope = await resolveScope(context.userId, data);
+    assertCanSavePixConfig(scope);
+    requireBranchId(scope);
+    assertValidTimezone(data.timezone);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+
+    const existing = await findPixConfig(admin, scope);
+
+    // Token novo vazio/ausente + config existente = preservar o cifrado.
+    let effectiveToken: string | null = data.accessToken;
+    if (!effectiveToken && existing?.access_token_encrypted) {
+      try {
+        effectiveToken = decryptSecret(existing.access_token_encrypted) as string | null;
+      } catch {
+        throw new Error("Não foi possível ler o token salvo. Informe o token atual novamente.");
+      }
+    }
+    if (!effectiveToken) {
+      throw new Error("Informe o token de acesso do PSP.");
+    }
+
+    // Validação ativa OBRIGATÓRIA (§8.5, timeout 15 s). Falha em qualquer
+    // passo → nada é salvo como ativo.
+    const adapter = getPixPspAdapter(data.provider);
+    let validation: { ok: true } | { ok: false; error: string };
+    try {
+      validation = await withTimeout(
+        adapter.validateCredentials({ accessToken: effectiveToken, pixKey: data.pixKey }),
+        15_000,
+        "Não consegui validar agora — tente de novo em instantes.",
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Não consegui validar agora — tente de novo em instantes.";
+      await markPixConfigError(admin, existing, message).catch(() => undefined);
+      throw new Error(message);
+    }
+    if (!validation || validation.ok === false) {
+      const message =
+        (validation as { error?: string } | null)?.error?.trim() ||
+        "Não consegui validar as credenciais do PSP. Confira o token e a chave Pix.";
+      await markPixConfigError(admin, existing, message).catch(() => undefined);
+      throw new Error(message);
+    }
+
+    // Webhook: token novo a cada salvamento (32 bytes hex). A URL pública é
+    // a do helper do pix-psp (mesmo padrão de resolveSiteUrl, com fallback
+    // para o domínio de produção).
+    const webhookToken = randomBytes(32).toString("hex");
+    const webhookUrl = pixWebhookUrl(data.provider);
+
+    let webhookId: string | null = existing?.webhook_id ?? null;
+    let manualWebhookUrl: string | null = null;
+    let status: "active" | "pending" = "active";
+    try {
+      const result = await withTimeout(
+        adapter.ensureWebhook({
+          accessToken: effectiveToken,
+          webhookUrl,
+          webhookToken,
+          existingWebhookId: existing?.webhook_id ?? null,
+        }),
+        15_000,
+        "Não consegui cadastrar o aviso automático de pagamento. Tente de novo.",
+      );
+      webhookId = result?.webhookId ?? null;
+      if (result?.manualUrl) {
+        // Mercado Pago sem cadastro via API: a venda por polling continua
+        // funcionando; a UI exibe a URL para colar no painel do MP.
+        manualWebhookUrl = result.manualUrl;
+        status = "pending";
+      }
+    } catch (error) {
+      if (data.provider === "mercadopago") {
+        webhookId = null;
+        manualWebhookUrl = webhookUrl;
+        status = "pending";
+      } else {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Não consegui cadastrar o aviso automático de pagamento. Tente de novo.";
+        await markPixConfigError(admin, existing, message).catch(() => undefined);
+        throw new Error(message);
+      }
+    }
+
+    // Segredos cifrados em repouso; sem a chave, `encryptSecret` falha de
+    // forma explícita em vez de gravar o segredo em claro.
+    let accessTokenEncrypted: string | null;
+    let webhookTokenEncrypted: string | null;
+    try {
+      accessTokenEncrypted = encryptSecret(effectiveToken) as string;
+      webhookTokenEncrypted = encryptSecret(webhookToken) as string;
+    } catch {
+      throw new Error(
+        "Não foi possível proteger o token. Configure a chave de cifragem do servidor (APP_ENCRYPTION_KEY) e tente novamente.",
+      );
+    }
+
+    const now = new Date().toISOString();
+    const record = {
+      company_id: scope.companyId,
+      branch_id: scope.branchId,
+      psp_provider: data.provider,
+      access_token_encrypted: accessTokenEncrypted,
+      pix_key: data.pixKey,
+      pix_key_type: data.pixKeyType,
+      pix_key_holder: data.pixKeyHolder,
+      webhook_id: webhookId,
+      webhook_url: webhookUrl,
+      webhook_token_encrypted: webhookTokenEncrypted,
+      status,
+      last_validated_at: now,
+      last_error: null,
+      manual_override: data.manualOverride,
+      auto_schedule: data.autoSchedule ?? null,
+      timezone: data.timezone,
+      grace_circuit_breaker_per_hour: data.graceCircuitBreakerPerHour,
+      grace_backoff_threshold: data.graceBackoffThreshold,
+      updated_at: now,
+    };
+
+    // Upsert por (company_id, branch_id). O padrão da casa (hotspot-config)
+    // é localizar-antes-de-escrever em vez de `ON CONFLICT`: funciona com
+    // ou sem o índice único e devolve a linha salva para a resposta.
+    let saved: BranchPixConfigRow;
+    if (existing) {
+      const { data: updated, error } = await admin
+        .from("branch_pix_configs")
+        .update(record)
+        .eq("id", existing.id)
+        .select(PIX_CONFIG_COLUMNS)
+        .single();
+      if (error || !updated) {
+        if (isMissingCaixaExtraTable(error)) throw missingTableError();
+        throw new Error("Não foi possível salvar a configuração de recebimento.");
+      }
+      saved = updated as BranchPixConfigRow;
+    } else {
+      const { data: inserted, error } = await admin
+        .from("branch_pix_configs")
+        .insert(record)
+        .select(PIX_CONFIG_COLUMNS)
+        .single();
+      if (error || !inserted) {
+        if (isMissingCaixaExtraTable(error)) throw missingTableError();
+        throw new Error("Não foi possível salvar a configuração de recebimento.");
+      }
+      saved = inserted as BranchPixConfigRow;
+    }
+
+    return {
+      success: true,
+      config: toPublicConfig(saved, manualWebhookUrl),
+      manualWebhookUrl,
+    };
+  });
+
+// ---------------------------------------------------------------------------
+// Planos pagos
+// ---------------------------------------------------------------------------
+
+export const createPaidPlan = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => createPlanSchema.parse(data))
+  .handler(async ({ data, context }) => {
+    const scope = await resolveScope(context.userId, data);
+    assertCanManagePlans(scope);
+    requireBranchId(scope);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+
+    assertNoActivePlanWithName(await findActivePlanByName(admin, scope, data.name, null));
+
+    const now = new Date().toISOString();
+    const { data: plan, error } = await admin
+      .from("wifi_paid_plans")
+      .insert({
+        company_id: scope.companyId,
+        branch_id: scope.branchId,
+        name: data.name,
+        duration_minutes: data.durationMinutes,
+        amount_cents: data.amountCents,
+        download_kbps: data.downloadKbps,
+        upload_kbps: data.uploadKbps,
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      })
+      .select(PLAN_COLUMNS)
+      .single();
+    if (error || !plan) {
+      if (isMissingCaixaExtraTable(error)) throw missingTableError();
+      if (isUniqueViolation(error)) {
+        throw new Error("Já existe um plano ativo com esse nome.");
+      }
+      throw new Error("Não foi possível criar o plano.");
+    }
+    return { success: true, plan: toPublicPlan(plan as PaidPlanRow) };
+  });
+
+export const updatePaidPlan = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => updatePlanSchema.parse(data))
+  .handler(async ({ data, context }) => {
+    const scope = await resolveScope(context.userId, data);
+    assertCanManagePlans(scope);
+    requireBranchId(scope);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+
+    const plan = await findPlanInScope(admin, scope, data.planId);
+    if (!plan) throw new Error("Plano não encontrado.");
+
+    assertNoActivePlanWithName(await findActivePlanByName(admin, scope, data.name, data.planId));
+
+    const { data: updated, error } = await admin
+      .from("wifi_paid_plans")
+      .update({
+        name: data.name,
+        duration_minutes: data.durationMinutes,
+        amount_cents: data.amountCents,
+        download_kbps: data.downloadKbps,
+        upload_kbps: data.uploadKbps,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", data.planId)
+      .select(PLAN_COLUMNS)
+      .single();
+    if (error || !updated) {
+      if (isMissingCaixaExtraTable(error)) throw missingTableError();
+      if (isUniqueViolation(error)) {
+        throw new Error("Já existe um plano ativo com esse nome.");
+      }
+      throw new Error("Não foi possível atualizar o plano.");
+    }
+    // Editar um plano nunca altera passes já vendidos (snapshot no passe).
+    return { success: true, plan: toPublicPlan(updated as PaidPlanRow) };
+  });
+
+export const setPaidPlanActive = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => setPlanActiveSchema.parse(data))
+  .handler(async ({ data, context }) => {
+    const scope = await resolveScope(context.userId, data);
+    assertCanManagePlans(scope);
+    requireBranchId(scope);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+
+    const plan = await findPlanInScope(admin, scope, data.planId);
+    if (!plan) throw new Error("Plano não encontrado.");
+
+    if (data.isActive) {
+      assertNoActivePlanWithName(await findActivePlanByName(admin, scope, plan.name, data.planId));
+    }
+
+    const { data: updated, error } = await admin
+      .from("wifi_paid_plans")
+      .update({ is_active: data.isActive, updated_at: new Date().toISOString() })
+      .eq("id", data.planId)
+      .select(PLAN_COLUMNS)
+      .single();
+    if (error || !updated) {
+      if (isMissingCaixaExtraTable(error)) throw missingTableError();
+      if (isUniqueViolation(error)) {
+        throw new Error("Já existe um plano ativo com esse nome.");
+      }
+      throw new Error("Não foi possível atualizar o plano.");
+    }
+    return { success: true, plan: toPublicPlan(updated as PaidPlanRow) };
+  });
+
+// ---------------------------------------------------------------------------
+// Modo pago (manual / automático)
+// ---------------------------------------------------------------------------
+
+export const setPaidMode = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => setPaidModeSchema.parse(data))
+  .handler(async ({ data, context }) => {
+    const scope = await resolveScope(context.userId, data);
+    assertCanSavePixConfig(scope);
+    requireBranchId(scope);
+    if (data.timezone) assertValidTimezone(data.timezone);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+
+    const existing = await findPixConfig(admin, scope);
+    if (!existing) {
+      throw new Error("Configure primeiro o Recebimento Pix desta filial.");
+    }
+
+    // Só manual_override / auto_schedule / timezone. Nada em hotspot_configs.
+    const patch: Record<string, unknown> = {
+      manual_override: data.manualOverride,
+      updated_at: new Date().toISOString(),
+    };
+    if (data.autoSchedule !== undefined) patch["auto_schedule"] = data.autoSchedule;
+    if (data.timezone !== undefined) patch["timezone"] = data.timezone;
+
+    const { data: updated, error } = await admin
+      .from("branch_pix_configs")
+      .update(patch)
+      .eq("id", existing.id)
+      .select(PIX_CONFIG_COLUMNS)
+      .single();
+    if (error || !updated) {
+      if (isMissingCaixaExtraTable(error)) throw missingTableError();
+      throw new Error("Não foi possível atualizar o modo de cobrança.");
+    }
+    return { success: true, config: toPublicConfig(updated as BranchPixConfigRow) };
+  });
