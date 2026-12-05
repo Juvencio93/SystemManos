@@ -36,13 +36,17 @@ function textResponse(message: string, status: number) {
  *   como gatilho não-confiável e a confirmação é 100% pela API
  *   (`GET /v1/payments/{id}`). A assinatura sozinha nunca bastaria (§8.2).
  * - EFI Bank: chega na Entrega 2 — 400 até lá.
- * - LynxPix: valida o header `X-Lynx-Signature` (HMAC-SHA256 do corpo
- *   EXATO com o segredo do webhook cifrado em repouso). Sem assinatura
- *   válida → 401. Sem segredo guardado, o evento é gatilho não-confiável
+ * - LynxPix: webhook OPCIONAL (a venda funciona só com polling, por
+ *   ordem do Gabriel — não há cadastro de webhook via API, só pelo
+ *   painel da LynxPix). Se o dono configurar manualmente, a rota
+ *   valida o header `X-Lynx-Signature: t=<timestamp>,v1=<hmac>`
+ *   (HMAC-SHA256 de `${timestamp}.${corpo}` com o segredo do webhook
+ *   cifrado em repouso, tolerância de 5 min). Sem assinatura válida
+ *   → 401. Sem segredo guardado, o evento é gatilho não-confiável
  *   (padrão do Mercado Pago) e a prova continua sendo a API.
  *
- * O corpo é lido como texto cru (request.text()) antes de parsear: o
- * HMAC da LynxPix cobre os bytes exatos enviados — parsear e
+ * O corpo é lido como texto cru (request.text()) antes de parsear: a
+ * assinatura da LynxPix cobre `${timestamp}.${corpo}` — parsear e
  * re-serializar mudaria o corpo e quebraria a assinatura.
  * Todo evento é registrado em `wifi_pix_webhook_events` ANTES de
  * processar; retentativa do PSP vira `duplicate`, nunca segunda baixa.
@@ -85,8 +89,9 @@ export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$br
           // Asaas: valida o token do webhook ANTES de normalizar.
           let signatureValid: boolean | null = null;
           if (provider === "lynxpix") {
-            // LynxPix: HMAC-SHA256 do corpo exato com o segredo do webhook
-            // (o mesmo segredo enviado no cadastro via API, cifrado aqui).
+            // LynxPix: HMAC-SHA256 de `${timestamp}.${corpo}` com o
+            // segredo do webhook (o mesmo segredo gerado no salvamento,
+            // cifrado aqui). Formato: t=<timestamp>,v1=<hmac>.
             let webhookSecret: string | null = null;
             try {
               webhookSecret = config.webhook_token_encrypted

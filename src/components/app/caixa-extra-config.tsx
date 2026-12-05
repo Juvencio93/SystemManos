@@ -240,11 +240,7 @@ export function CaixaExtraConfig({
       }),
     onSuccess: (result: any) => {
       if (result?.manualWebhookUrl) {
-        toast.success(
-          provider === "lynxpix"
-            ? "Configuração salva. Cole a URL do webhook no painel da LynxPix."
-            : "Configuração salva. Cole a URL do webhook no painel do Mercado Pago.",
-        );
+        toast.success("Configuração salva. Cole a URL do webhook no painel do Mercado Pago.");
       } else {
         toast.success("Recebimento Pix validado e salvo.");
       }
@@ -436,6 +432,7 @@ export function CaixaExtraConfig({
                   <p className="text-xs text-muted-foreground">
                     LynxPix: taxa de R$ 1,00 + 1,5% por recebimento. Cole a API key da conta
                     LynxPix do estabelecimento e a chave Pix que vai receber os pagamentos.
+                    Valor mínimo por PIX: R$ 2,00.
                   </p>
                 )}
               </div>
@@ -499,18 +496,21 @@ export function CaixaExtraConfig({
                 />
                 <p className="text-xs text-muted-foreground">
                   {provider === "lynxpix"
-                    ? "A API key é cifrada antes de ir ao banco e nunca é exibida de volta. Ao salvar, o sistema confirma a chave e a chave Pix ativa na conta."
+                    ? "A API key é cifrada antes de ir ao banco e nunca é exibida de volta. Vale a chave de testes (lynx_test_…) ou a de produção (lynx_live_…). A chave Pix é só a referência da conta — a LynxPix não permite conferir chaves Pix pela API."
                     : "Use o token de produção — chave de testes é recusada. O token é cifrado antes de ir ao banco e nunca é exibido de volta."}
                 </p>
+                {provider === "lynxpix" && config?.pixMode && (
+                  <p className="text-xs font-medium text-teal-300">
+                    {config.pixMode === "test"
+                      ? "Ambiente: testes — nenhum pagamento aqui move dinheiro real."
+                      : "Ambiente: produção — os pagamentos são reais."}
+                  </p>
+                )}
               </div>
             </div>
             {config?.manualWebhookUrl && (
               <div className="rounded-lg border border-amber-300/25 bg-amber-300/5 p-3 text-sm">
-                <p className="font-semibold">
-                  {config.provider === "lynxpix"
-                    ? "Cole esta URL no painel da LynxPix"
-                    : "Cole esta URL no painel do Mercado Pago"}
-                </p>
+                <p className="font-semibold">Cole esta URL no painel do Mercado Pago</p>
                 <p className="text-muted-foreground">
                   O cadastro automático do webhook não foi possível. Enquanto a URL não for
                   colada, a confirmação continua funcionando pelo botão “Já paguei, verificar

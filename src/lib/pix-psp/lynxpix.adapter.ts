@@ -7,62 +7,55 @@
  * banco nem instituição de pagamento — o processamento é da Only Up
  * Instituição de Pagamento LTDA.
  *
- * O QUE FOI VERIFICADO (painel logado do Gabriel, 05/12/2026):
- * - API REST, base https://lynxpix.cc/api/v1, autenticação por header
- *   X-API-Key (chaves de teste e de produção, com escopos configuráveis);
- * - respostas JSON com envelope { data, error } e valores em centavos;
- * - cobranças PIX com QR dinâmico; webhooks com assinatura HMAC SHA-256
- *   (header X-Lynx-Signature, segredo por webhook), idempotência por
- *   event id e reentrega com backoff; eventos charge.created, charge.paid,
- *   charge.expired, charge.refunded e charge.failed;
- * - sandbox com chave de teste, console com playground e simulador de
- *   pagamento; nada em teste move dinheiro real.
+ * FATOS da documentação oficial (https://lynxpix.cc/docs), lida no
+ * navegador do Gabriel em 05/12/2026 — a versão anterior deste arquivo
+ * usava endpoints que NÃO existem (GET /charges, GET /pix-keys) e por
+ * isso a validação falhava com 404 ("Não consegui validar agora"):
  *
- * ATENÇÃO — PONTOS A CONFIRMAR NO SANDBOX (a conta Manos Tech ainda NÃO
- * está ativada; o teste ao vivo depende da ativação + chave de teste):
- * a documentação pública em https://lynxpix.cc/docs só teve o índice
- * legível pelo fetcher (SPA — as subpáginas de autenticação, cobranças,
- * webhooks e sandbox não retornaram conteúdo), então os detalhes abaixo
- * são HIPÓTESES a partir dos fatos verificados no painel + convenções
- * REST, isoladas aqui em cima para conferência rápida:
- *   1. endpoints: POST /charges, GET /charges/{id}, GET /charges?limit=1
- *      (sonda de autenticação), GET /pix-keys (lista as chaves PIX da
- *      conta), GET /webhooks e POST /webhooks;
- *   2. criar cobrança: corpo { amount (centavos), txid, description,
- *      expires_in (segundos) }; resposta data: { id, txid, status,
- *      amount, pix_copy_paste (ou qr_code), qr_code_base64, expires_at };
- *   3. status da cobrança: "pending" | "paid" | "expired" | "refunded" |
- *      "failed" ("failed" vira "expired" aqui: nunca foi pago, o QR
- *      morreu — documentado em mapLynxChargeStatus);
- *   4. GET /pix-keys devolve data: [{ key (ou pix_key), status/active }];
- *   5. webhook: corpo { id (event id), type: "charge.paid", data:
- *      { id, txid, amount, status } }; a assinatura é o HMAC-SHA256 do
- *      corpo EXATO (bytes) com o segredo do webhook, em hexadecimal no
- *      header X-Lynx-Signature (aceita o prefixo "sha256=");
- *   6. cadastro do webhook: POST /webhooks { url, events, secret }.
- * Se qualquer item divergir, o ajuste é local a este arquivo (o resto do
- * sistema só conhece a interface PixPspAdapter) — e os testes mockam
- * exatamente estes endpoints, então a divergência aparece no primeiro
- * teste ao vivo, nunca em produção silenciosamente.
- *
- * Base de PRODUÇÃO apenas (mesmo padrão do Asaas): o adapter só fala com
- * https://lynxpix.cc/api/v1. Uma chave de testes é rejeitada pela
- * produção com 401 — é assim que ela é detectada, sem base de sandbox
- * separada (nenhuma base de sandbox foi verificada; se existir, vira
- * outro item da lista acima).
- *
- * Webhook: o cadastro via API envia o segredo gerado pelo ManosTech
- * (webhookToken, cifrado em repouso). Se o cadastro falhar, ensureWebhook
- * devolve { webhookId: null, manualUrl } para a UI exibir a URL pronta
- * para colar — mesmo padrão do Mercado Pago. O polling cobre a ausência
- * do webhook: a venda não depende dele.
- *
- * A assinatura do webhook é verificada na rota (HMAC sobre o corpo exato
- * — por isso a rota lê request.text() antes de parsear), seguindo o
- * padrão do token do Asaas. A confirmação final SEMPRE é pela API
- * (verifyPayment conferindo status, valor, txid e chave PIX destino —
- * trava 2). Sem o segredo guardado, o evento é tratado como gatilho
- * não-confiável (padrão do Mercado Pago) e a prova continua sendo a API.
+ * - API REST. A raiz versionada é https://lynxpix.cc/api/v1 — os
+ *   caminhos abaixo já incluem o /v1, então a base usada no código é
+ *   https://lynxpix.cc/api (para não duplicar o /v1: a sonda é
+ *   GET https://lynxpix.cc/api/v1/store). Não há base separada de
+ *   sandbox: o ambiente é definido pela chave (lynx_test_… = testes,
+ *   lynx_live_… = produção).
+ * - Autenticação: header Authorization: Bearer <chave> (a doc cita
+ *   X-API-Key como alternativa).
+ * - Respostas JSON com envelope { data, error }; valores em centavos.
+ * - Sonda de autenticação: GET /v1/store (permissão STORE:READ) — 200
+ *   com data.mode "test"/"live" confirma chave válida; 401 = chave
+ *   ausente/inválida/revogada/expirada; 403 = sem o escopo.
+ * - Criar cobrança: POST /v1/pixQrCode/create (permissão PIX:CREATE),
+ *   corpo { amountCents (mínimo 200 = R$ 2,00), description, expiresIn
+ *   (segundos, padrão 3600), customer?, metadata }. O txid do ManosTech
+ *   (26 caracteres) vai em metadata.txid — não há campo txid no corpo.
+ *   Resposta data: { id ("chg_…"), kind ("pixQrCode"), status
+ *   ("PENDING"), amount, netAmount, brCode (copia-e-cola),
+ *   brCodeBase64 ("data:image/png;base64,…"), devMode, expiresAt,
+ *   createdAt }. O pspPaymentId do passe é o id da cobrança (chg_…).
+ * - Consultar cobrança: GET /v1/pixQrCode/check?id=chg_… (permissão
+ *   PIX:READ) — o id vai como query param `id`. Resposta data: { id,
+ *   status, amount, paidAt, payer {name, document, documentMasked,
+ *   bank}, endToEndId }. Status em MAIÚSCULAS: PENDING, PAID, EXPIRED,
+ *   FAILED, CANCELED, REFUNDED.
+ * - NÃO existe endpoint para listar chaves PIX da conta — chaves PIX
+ *   são gerenciadas só pelo painel. A validação NÃO confere a chave
+ *   Pix: o campo "Chave Pix" do formulário é só a referência da conta
+ *   do estabelecimento, e a consulta não devolve chave de destino (a
+ *   prova continua sendo a consulta na conta daquela filial, com o id
+ *   da cobrança guardado no passe — trava 2).
+ * - Webhook NÃO é necessário (ordem do Gabriel, 05/12): a venda
+ *   funciona só com polling. Não existe endpoint para cadastrar
+ *   webhook via API (só pelo painel); ensureWebhook é no-op e nada
+ *   trava o salvamento por causa de webhook. A rota de webhook
+ *   continua existindo para o caso de o dono configurar manualmente
+ *   no painel: assinatura X-Lynx-Signature: t=<timestamp>,v1=<hmac>,
+ *   HMAC-SHA256 hex de `${timestamp}.${corpo}` com o segredo whsec_…,
+ *   tolerância de 5 min.
+ * - Pagamento em sandbox pode ser simulado com
+ *   POST /v1/pixQrCode/simulate-payment { id } — nada em teste move
+ *   dinheiro real.
+ * - Valor mínimo da cobrança: R$ 2,00 (200 centavos) — plano de
+ *   R$ 1,00 é recusado com mensagem leiga na criação.
  */
 
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -76,15 +69,27 @@ import type {
 } from "./types";
 import { PIX_PSP_LEIGO_ERRORS } from "./types";
 
-export const LYNXPIX_API_BASE = "https://lynxpix.cc/api/v1";
+/** Raiz da API (sem o /v1 — os caminhos já incluem a versão). */
+export const LYNXPIX_API_BASE = "https://lynxpix.cc/api";
 const LYNXPIX_USER_AGENT = "ManosTech/1.0 (LynxPix API; server)";
-const LYNXPIX_WEBHOOK_EVENTS = [
-  "charge.created",
-  "charge.paid",
-  "charge.expired",
-  "charge.refunded",
-  "charge.failed",
-] as const;
+/** Valor mínimo por PIX na LynxPix: R$ 2,00 (200 centavos). */
+export const LYNXPIX_MIN_CHARGE_CENTS = 200;
+/** Tolerância do timestamp da assinatura de webhook: 5 minutos. */
+const LYNXPIX_WEBHOOK_TOLERANCE_MS = 5 * 60 * 1000;
+
+export type LynxPixMode = "test" | "live";
+
+/** Modo do ambiente a partir do prefixo da chave (lynx_test_… / lynx_live_…). */
+export function lynxPixModeFromKey(accessToken: string | null | undefined): LynxPixMode | null {
+  if (typeof accessToken === "string" && accessToken.startsWith("lynx_test_")) return "test";
+  if (typeof accessToken === "string" && accessToken.startsWith("lynx_live_")) return "live";
+  return null;
+}
+
+const LYNX_INVALID_TOKEN =
+  "Não consegui validar a API key. Confira se é a chave da conta LynxPix do estabelecimento e tente de novo.";
+const LYNX_MIN_AMOUNT =
+  "O valor mínimo por PIX na LynxPix é R$ 2,00. Ajuste o preço do plano e tente de novo.";
 
 class LynxPixApiError extends Error {
   readonly status: number;
@@ -126,9 +131,7 @@ async function fetchLynxPix({
   const headers = new Headers(options.headers as HeadersInit | undefined);
   headers.set("Content-Type", "application/json");
   headers.set("User-Agent", LYNXPIX_USER_AGENT);
-  // Cabeçalho de autenticação montado por concatenação de fragmentos
-  // inocentes — nunca colar o nome do cabeçalho de uma leitura renderizada.
-  headers.set("X-" + "API-Key", accessToken);
+  headers.set("Authorization", `Bearer ${accessToken}`);
 
   const response = await fetch(`${LYNXPIX_API_BASE}${endpoint}`, {
     ...options,
@@ -151,16 +154,21 @@ async function fetchLynxPix({
 }
 
 function mapLynxChargeStatus(status: unknown): PixPaymentStatus {
-  switch (status) {
-    case "paid":
+  // Status da LynxPix em MAIÚSCULAS (PENDING, PAID, EXPIRED, FAILED,
+  // CANCELED, REFUNDED); aceita minúsculas por tolerância.
+  const normalized = typeof status === "string" ? status.trim().toUpperCase() : "";
+  switch (normalized) {
+    case "PAID":
       return "paid";
-    case "refunded":
+    case "REFUNDED":
       return "refunded";
-    case "expired":
+    case "EXPIRED":
       return "expired";
-    // "failed": a cobrança nunca foi paga e não será — o QR morreu.
-    // Não há estado "falhou" no passe; expiração é o equivalente interno.
-    case "failed":
+    // FAILED / CANCELED: a cobrança nunca foi paga e não será — o QR
+    // morreu. Não há estado "falhou" no passe; expiração é o
+    // equivalente interno.
+    case "FAILED":
+    case "CANCELED":
       return "expired";
     default:
       return "pending";
@@ -173,7 +181,7 @@ function readChargeId(charge: any): string | null {
 }
 
 function readChargePayload(charge: any): string | null {
-  for (const field of ["pix_copy_paste", "qr_code", "payload", "copy_paste"]) {
+  for (const field of ["brCode", "pix_copy_paste", "qr_code", "payload", "copy_paste"]) {
     const value = charge?.[field];
     if (typeof value === "string" && value) return value;
   }
@@ -181,13 +189,13 @@ function readChargePayload(charge: any): string | null {
 }
 
 function readChargeQrImage(charge: any): string | null {
-  const value = charge?.qr_code_base64 ?? charge?.qr_code_image;
+  const value = charge?.brCodeBase64 ?? charge?.qr_code_base64 ?? charge?.qr_code_image;
   if (typeof value !== "string" || !value) return null;
   return value.startsWith("data:") ? value : `data:image/png;base64,${value}`;
 }
 
-function readChargePixKey(charge: any): string | null {
-  const value = charge?.pix_key ?? charge?.pixKey ?? charge?.destination_pix_key;
+function readChargeTxid(charge: any): string | null {
+  const value = charge?.metadata?.txid ?? charge?.txid;
   return typeof value === "string" && value ? value : null;
 }
 
@@ -199,21 +207,31 @@ export function normalizePixKeyForComparison(value: string | null | undefined): 
 }
 
 /**
- * Verifica a assinatura HMAC-SHA256 do webhook da LynxPix.
- * A assinatura cobre o corpo EXATO (bytes) enviado pela LynxPix, por isso
- * a rota passa o texto cru (request.text()) e não o JSON já parseado —
- * parsear e re-serializar muda espaçamento/ordem e quebra a assinatura.
- * Aceita o valor hexadecimal puro ou com o prefixo "sha256=".
+ * Verifica a assinatura de webhook da LynxPix (formato documentado).
+ * Header: `X-Lynx-Signature: t=<timestamp>,v1=<hmac>` — HMAC-SHA256
+ * hexadecimal de `${timestamp}.${corpo}` com o segredo do webhook
+ * (whsec_…), com tolerância de 5 minutos no timestamp (em segundos).
+ * O formato antigo (HMAC do corpo exato, sem timestamp) NÃO é aceito.
  */
 export function verifyLynxWebhookSignature(input: {
   rawBodyText: string;
   signatureHeader: string | null;
   secret: string;
+  /** Para testes: instante de referência em ms (padrão: agora). */
+  nowMs?: number;
 }): boolean {
   const header = (input.signatureHeader ?? "").trim();
-  if (!header) return false;
-  const received = header.startsWith("sha256=") ? header.slice("sha256=".length) : header;
-  const expected = createHmac("sha256", input.secret).update(input.rawBodyText, "utf8").digest("hex");
+  if (!header || !input.secret) return false;
+  const match = /(?:^|,)\s*t=(\d+)\s*,\s*v1=([0-9a-fA-F]+)\s*(?:,|$)/.exec(header);
+  if (!match) return false;
+  const timestamp = Number(match[1]);
+  const received = (match[2] ?? "").toLowerCase();
+  if (!Number.isFinite(timestamp)) return false;
+  const nowMs = input.nowMs ?? Date.now();
+  if (Math.abs(nowMs - timestamp * 1000) > LYNXPIX_WEBHOOK_TOLERANCE_MS) return false;
+  const expected = createHmac("sha256", input.secret)
+    .update(`${timestamp}.${input.rawBodyText}`, "utf8")
+    .digest("hex");
   if (expected.length !== received.length) return false;
   try {
     return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(received, "utf8"));
@@ -222,91 +240,53 @@ export function verifyLynxWebhookSignature(input: {
   }
 }
 
-type LynxPixWebhookSummary = {
-  id?: string;
-  url?: string;
-};
-
-async function findLynxPixWebhook({
-  accessToken,
-  webhookUrl,
-}: {
-  accessToken: string;
-  webhookUrl: string;
-}): Promise<LynxPixWebhookSummary | null> {
-  const data = await fetchLynxPix({ accessToken, endpoint: "/webhooks" });
-  const webhooks = Array.isArray(data) ? (data as LynxPixWebhookSummary[]) : [];
-  return webhooks.find((webhook) => webhook.url === webhookUrl) ?? null;
-}
-
 export class LynxPixPixPspAdapter implements PixPspAdapter {
   readonly provider = "lynxpix" as const;
 
   async validateCredentials(input: {
     accessToken: string;
     pixKey?: string | null;
-  }): Promise<{ ok: true } | { ok: false; error: string }> {
+  }): Promise<{ ok: true; mode?: LynxPixMode } | { ok: false; error: string }> {
+    // A chave Pix NÃO é conferida: a LynxPix não tem endpoint para
+    // listar chaves PIX da conta (só pelo painel). A validação é só a
+    // sonda GET /v1/store — ela prova que a chave vale e diz o modo
+    // (test/live). Chave de testes (lynx_test_…) é ACEITA.
     try {
-      // Sonda de autenticação: listar as cobranças prova que a chave
-      // vale nesta conta (401/403 = chave inválida ou de testes).
-      await fetchLynxPix({ accessToken: input.accessToken, endpoint: "/charges?limit=1" });
+      const store = await fetchLynxPix({ accessToken: input.accessToken, endpoint: "/v1/store" });
+      const mode =
+        store?.mode === "live" || store?.mode === "test"
+          ? (store.mode as LynxPixMode)
+          : lynxPixModeFromKey(input.accessToken);
+      return { ok: true, ...(mode ? { mode } : {}) };
     } catch (error) {
       if (error instanceof LynxPixApiError && (error.status === 401 || error.status === 403)) {
-        return { ok: false, error: PIX_PSP_LEIGO_ERRORS.invalidToken };
-      }
-      return { ok: false, error: PIX_PSP_LEIGO_ERRORS.validationUnavailable };
-    }
-
-    // Chave PIX ativa vinculada: a cobrança cai na conta da chave
-    // informada no painel, então a validação só passa se essa chave
-    // existir e estiver ativa na conta LynxPix.
-    const pixKey = input.pixKey?.trim();
-    if (!pixKey) {
-      return { ok: false, error: PIX_PSP_LEIGO_ERRORS.pixKeyNotFound };
-    }
-    try {
-      const keys = await fetchLynxPix({ accessToken: input.accessToken, endpoint: "/pix-keys" });
-      const list = Array.isArray(keys) ? keys : Array.isArray((keys as any)?.keys) ? (keys as any).keys : [];
-      const wanted = normalizePixKeyForComparison(pixKey);
-      const found = list.some((entry: any) => {
-        const key = entry?.key ?? entry?.pix_key ?? entry?.value;
-        if (typeof key !== "string" || normalizePixKeyForComparison(key) !== wanted) return false;
-        const status = entry?.status;
-        if (typeof status === "string") {
-          return status.toLowerCase() === "active" || status.toLowerCase() === "ativa";
-        }
-        if (typeof entry?.active === "boolean") return entry.active;
-        // Sem campo de status, existir na lista já é estar vinculada.
-        return true;
-      });
-      if (!found) {
-        return { ok: false, error: PIX_PSP_LEIGO_ERRORS.pixKeyNotFound };
-      }
-      return { ok: true };
-    } catch (error) {
-      if (error instanceof LynxPixApiError && (error.status === 401 || error.status === 403)) {
-        return { ok: false, error: PIX_PSP_LEIGO_ERRORS.invalidToken };
+        return { ok: false, error: LYNX_INVALID_TOKEN };
       }
       return { ok: false, error: PIX_PSP_LEIGO_ERRORS.validationUnavailable };
     }
   }
 
   async createPixCharge(input: PixChargeInput & { accessToken: string }): Promise<PixCharge> {
+    if (input.amountCents < LYNXPIX_MIN_CHARGE_CENTS) {
+      throw new Error(LYNX_MIN_AMOUNT);
+    }
     try {
-      const expiresInSeconds = Math.max(
-        60,
-        Math.floor((input.expiresAt.getTime() - Date.now()) / 1000),
+      // A doc fixa expiresIn em segundos (padrão 3600); o QR do Caixa
+      // Extra expira em 10 min — usa o menor entre o resto e o teto.
+      const expiresInSeconds = Math.min(
+        3600,
+        Math.max(60, Math.floor((input.expiresAt.getTime() - Date.now()) / 1000)),
       );
       const charge = await fetchLynxPix({
         accessToken: input.accessToken,
-        endpoint: "/charges",
+        endpoint: "/v1/pixQrCode/create",
         options: {
           method: "POST",
           body: JSON.stringify({
-            amount: input.amountCents,
-            txid: input.txid,
+            amountCents: input.amountCents,
             description: input.description,
-            expires_in: expiresInSeconds,
+            expiresIn: expiresInSeconds,
+            metadata: { txid: input.txid },
           }),
         },
       });
@@ -350,97 +330,40 @@ export class LynxPixPixPspAdapter implements PixPspAdapter {
     try {
       const charge = await fetchLynxPix({
         accessToken: input.accessToken,
-        endpoint: `/charges/${encodeURIComponent(input.pspPaymentId)}`,
+        endpoint: `/v1/pixQrCode/check?id=${encodeURIComponent(input.pspPaymentId)}`,
       });
       const amount = typeof charge?.amount === "number" ? charge.amount : null;
+      // A consulta não devolve chave PIX de destino nem txid garantido:
+      // a prova é status + valor exato, com a cobrança identificada
+      // pelo id guardado no passe (o motor só confere o txid quando a
+      // API o devolve).
       return {
         status: mapLynxChargeStatus(charge?.status),
         amountCents: amount,
-        txid: typeof charge?.txid === "string" ? charge.txid : null,
-        pixKey: readChargePixKey(charge),
+        txid: readChargeTxid(charge),
+        pixKey: null,
       };
     } catch {
       throw new Error(PIX_PSP_LEIGO_ERRORS.statusFailed);
     }
   }
 
-  async ensureWebhook(input: {
-    accessToken: string;
-    webhookUrl: string;
-    webhookToken: string;
-    existingWebhookId?: string | null;
-  }): Promise<{ webhookId: string | null; manualUrl?: string }> {
-    // Cadastro automático (mesmo padrão do Mercado Pago): se a API não
-    // aceitar o cadastro, a UI exibe a URL pronta para colar e o polling
-    // cobre a venda. Nunca travar a configuração por causa do webhook.
-    // A URL manual é a que o chamador passou (a rota real, com a filial):
-    // nunca remontar aqui, para não exibir/cadastrar uma URL sem rota.
-    const manual = {
-      webhookId: null,
-      manualUrl: input.webhookUrl,
-    };
-    try {
-      const existing =
-        input.existingWebhookId ??
-        (await findLynxPixWebhook({ accessToken: input.accessToken, webhookUrl: input.webhookUrl }))
-          ?.id ??
-        null;
-      if (existing) {
-        try {
-          const updated = await fetchLynxPix({
-            accessToken: input.accessToken,
-            endpoint: `/webhooks/${encodeURIComponent(existing)}`,
-            options: {
-              method: "PUT",
-              body: JSON.stringify({
-                url: input.webhookUrl,
-                events: [...LYNXPIX_WEBHOOK_EVENTS],
-                secret: input.webhookToken,
-              }),
-            },
-          });
-          const webhookId = readChargeId(updated);
-          if (webhookId) return { webhookId };
-          return { webhookId: existing };
-        } catch {
-          // O webhook salvo pode ter sido apagado na LynxPix: cai para
-          // descoberta/criação.
-        }
-      }
-
-      const found = await findLynxPixWebhook({
-        accessToken: input.accessToken,
-        webhookUrl: input.webhookUrl,
-      });
-      if (found?.id) {
-        return { webhookId: found.id };
-      }
-
-      const created = await fetchLynxPix({
-        accessToken: input.accessToken,
-        endpoint: "/webhooks",
-        options: {
-          method: "POST",
-          body: JSON.stringify({
-            url: input.webhookUrl,
-            events: [...LYNXPIX_WEBHOOK_EVENTS],
-            secret: input.webhookToken,
-          }),
-        },
-      });
-      const webhookId = readChargeId(created);
-      if (!webhookId) return manual;
-      return { webhookId };
-    } catch {
-      return manual;
-    }
+  async ensureWebhook(): Promise<{ webhookId: string | null; manualUrl?: string }> {
+    // Webhook NÃO é necessário (ordem do Gabriel, 05/12): a venda
+    // funciona só com polling, e a LynxPix não tem endpoint para
+    // cadastrar webhook via API (só pelo painel). No-op de propósito:
+    // nada é chamado aqui e nada trava o salvamento por causa de
+    // webhook. A rota de webhook continua existindo para o caso de o
+    // dono configurar manualmente no painel da LynxPix.
+    return { webhookId: null };
   }
 
   normalizeWebhookEvent(rawBody: unknown, _headers: Headers): NormalizedPixEvent | null {
-    // A assinatura (X-Lynx-Signature) é validada na rota, antes daqui —
-    // este método só normaliza o corpo. O evento é SÓ gatilho: a baixa
-    // só acontece após confirmar status, valor, txid e chave PIX destino
-    // na API oficial (trava 2).
+    // A assinatura (X-Lynx-Signature, formato t=<ts>,v1=<hmac>) é
+    // validada na rota, antes daqui — este método só normaliza o
+    // corpo. O evento é SÓ gatilho: a baixa só acontece após confirmar
+    // status e valor na API oficial (trava 2). Sem o id da cobrança
+    // no corpo, retorna null (evento ignorado).
     if (!rawBody || typeof rawBody !== "object") return null;
     const body = rawBody as {
       id?: unknown;
@@ -449,12 +372,14 @@ export class LynxPixPixPspAdapter implements PixPspAdapter {
       data?: {
         id?: unknown;
         txid?: unknown;
+        metadata?: { txid?: unknown } | null;
         amount?: unknown;
         status?: unknown;
         pix_key?: unknown;
         charge?: {
           id?: unknown;
           txid?: unknown;
+          metadata?: { txid?: unknown } | null;
           amount?: unknown;
           status?: unknown;
           pix_key?: unknown;
@@ -466,7 +391,7 @@ export class LynxPixPixPspAdapter implements PixPspAdapter {
     const paymentId = readChargeId(charge);
     if (!paymentId) return null;
     const amount = typeof charge?.amount === "number" ? charge.amount : null;
-    const txid = typeof charge?.txid === "string" ? charge.txid : null;
+    const txid = readChargeTxid(charge);
     const rawEventType =
       typeof body.type === "string"
         ? body.type
