@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { normalizeUrl, isSocialUrl } from "@/lib/url-utils";
 
 import { BannerCarousel } from "@/components/app/banner-carousel";
+import { PaidPortalPage } from "@/components/app/paid-portal";
 import { PortalCouponBlock } from "@/components/app/portal-coupon-block";
 import { PORTAL_SUCCESS_HOLD_SECONDS, shouldHoldPortalSuccess } from "@/lib/portal-coupon";
 import { SponsorsCarousel } from "@/components/app/sponsors-carousel";
@@ -842,6 +843,13 @@ function PortalPage() {
   // Ciclo suspenso (Bloco 2): tela clara, sem formulário de check-in.
   if ("suspended" in portal && portal.suspended) {
     return <PortalSuspended companyName={portal.companyName} />;
+  }
+
+  // Caixa Extra v1 (PR 3): modo pago → portal pago (planos, QR, resgate).
+  // A demonstração da landing nunca vira paga. O portal gratuito não muda.
+  const isDemo = slug === "demo-efraim" || slug === "demo-barao";
+  if (!isDemo && "paid" in portal && portal.paid?.mode === "pago") {
+    return <PaidPortalPage portal={portal} slug={slug} />;
   }
 
   if (done) {

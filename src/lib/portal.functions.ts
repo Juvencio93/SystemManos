@@ -18,6 +18,165 @@ import {
   type HotspotLogin,
 } from "@/lib/hotspot-access.server";
 import { normalizeUrl } from "@/lib/url-utils";
+import { getBranchPixMode } from "@/lib/pix-radius.server";
+import {
+  findActivePixPassForMac,
+  normalizePixMac,
+  type PixPassRow,
+} from "@/lib/pix-pass.server";
+import { loadPixHandoff, type PixHandoffRow } from "@/lib/pix-grant.server";
+
+export type PaidPortalPlan = {
+  id: string;
+  name: string;
+  durationMinutes: number;
+  amountCents: number;
+  downloadKbps: number | null;
+  uploadKbps: number | null;
+};
+
+export type PaidPortalData = {
+  mode: "gratis" | "pago";
+  branchId: string | null;
+  /** Só os planos ativos da filial (na tela de compra não aparece inativo). */
+  plans: PaidPortalPlan[];
+  /** Modo pago sem plano ativo: o portal pago informa "vendas pausadas". */
+  salesPaused: boolean;
+  /** Dados do handoff cativo (MAC + link-login-only) — sem eles, o portal
+      pago mostra os planos mas não consegue liberar nada. */
+  hotspot: {
+    mac: string | null;
+    loginOnlyUrl: string | null;
+    handoffId: string | null;
+    /** true quando a visita veio do redirecionamento cativo (handoff fresco):
+        com passe ativo, o portal reconecta sozinho (renovação). */
+    captiveReturn: boolean;
+  };
+  /** Passe pago ativo deste MAC (reconexão sem pagar de novo). */
+  activePaidPass: {
+    txid: string;
+    planName: string | null;
+    expiresAt: string | null;
+    passSecondsLeft: number;
+    rescueCode: string | null;
+  } | null;
+};
+
+const EMPTY_PAID_DATA: PaidPortalData = {
+  mode: "gratis",
+  branchId: null,
+  plans: [],
+  salesPaused: false,
+  hotspot: { mac: null, loginOnlyUrl: null, handoffId: null, captiveReturn: false },
+  activePaidPass: null,
+};
+
+function readHandoffCookie(cookieHeader: string | null): string | null {
+  if (!cookieHeader) return null;
+  const raw = cookieHeader
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith("manos_hotspot_handoff="))
+    ?.slice("manos_hotspot_handoff=".length);
+  if (!raw) return null;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Caixa Extra v1 (PR 3, §6.1): decide o modo da filial e monta os dados
+ * do portal pago. Fail-open: qualquer falha (config ausente, PSP não
+ * validado, banco indisponível) devolve GRÁTIS — o portal gratuito
+ * continua funcionando exatamente como hoje.
+ *
+ * O MAC e o link-login-only vêm do handoff cativo (cookie) ou, como
+ * retaguarda, dos parâmetros da URL (?mac=, ?link-login-only=).
+ */
+async function getPaidPortalData(
+  admin: any,
+  target: { kind: string; id: string; companyId: string },
+  request: Request | undefined,
+): Promise<PaidPortalData> {
+  if (target.kind !== "branch") return { ...EMPTY_PAID_DATA };
+  const branchId = target.id;
+  const now = new Date();
+
+  let handoff: PixHandoffRow | null = null;
+  let handoffId: string | null = null;
+  let urlMac: string | null = null;
+  let urlLoginOnly: string | null = null;
+  if (request) {
+    try {
+      const url = new URL(request.url);
+      urlMac = normalizePixMac(url.searchParams.get("mac") ?? undefined);
+      urlLoginOnly = url.searchParams.get("link-login-only") ?? null;
+    } catch {
+      // URL inválida: segue sem os parâmetros.
+    }
+    handoffId = readHandoffCookie(request.headers.get("cookie"));
+    handoff = await loadPixHandoff(admin, handoffId);
+  }
+
+  const mac = normalizePixMac(handoff?.mac_address ?? undefined) ?? urlMac;
+  const loginOnlyUrl = handoff?.login_only_url ?? urlLoginOnly;
+  const hotspot: PaidPortalData["hotspot"] = {
+    mac,
+    loginOnlyUrl,
+    handoffId: handoff?.id ?? handoffId,
+    captiveReturn: Boolean(handoff),
+  };
+
+  const { mode } = await getBranchPixMode(admin, branchId, now);
+  if (mode !== "pago") {
+    return { ...EMPTY_PAID_DATA, branchId, hotspot };
+  }
+
+  const { data: plansData } = await admin
+    .from("wifi_paid_plans")
+    .select("id, name, duration_minutes, amount_cents, download_kbps, upload_kbps")
+    .eq("branch_id", branchId)
+    .eq("is_active", true)
+    .order("amount_cents", { ascending: true });
+  const plans: PaidPortalPlan[] = Array.isArray(plansData)
+    ? (plansData as Array<Record<string, unknown>>).map((row) => ({
+        id: String(row["id"]),
+        name: String(row["name"] ?? ""),
+        durationMinutes: Number(row["duration_minutes"] ?? 0),
+        amountCents: Number(row["amount_cents"] ?? 0),
+        downloadKbps: (row["download_kbps"] as number | null) ?? null,
+        uploadKbps: (row["upload_kbps"] as number | null) ?? null,
+      }))
+    : [];
+
+  let activePaidPass: PaidPortalData["activePaidPass"] = null;
+  if (mac) {
+    const pass: PixPassRow | null = await findActivePixPassForMac(admin, branchId, mac, now);
+    if (pass) {
+      const expiresMs = pass.expires_at ? Date.parse(pass.expires_at) : NaN;
+      activePaidPass = {
+        txid: pass.txid,
+        planName: pass.plan_name,
+        expiresAt: pass.expires_at,
+        passSecondsLeft: Number.isFinite(expiresMs)
+          ? Math.max(0, Math.floor((expiresMs - now.getTime()) / 1000))
+          : 0,
+        rescueCode: pass.rescue_code,
+      };
+    }
+  }
+
+  return {
+    mode: "pago",
+    branchId,
+    plans,
+    salesPaused: plans.length === 0,
+    hotspot,
+    activePaidPass,
+  };
+}
 
 export const getPortal = createServerFn({ method: "GET" })
   .validator((data: unknown) => portalSlugSchema.parse(data))
@@ -79,6 +238,9 @@ export const getPortal = createServerFn({ method: "GET" })
       appearance: target.appearance,
       sponsors,
       resellerBrandName: target.resellerBrandName,
+      // Caixa Extra v1 (PR 3): modo pago, planos, passe ativo e handoff.
+      // Em modo grátis o portal é exatamente o de hoje.
+      paid: await getPaidPortalData(supabaseAdmin, target, getRequest()),
     };
   });
 
