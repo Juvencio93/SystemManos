@@ -74,7 +74,7 @@ import type {
   PixPaymentStatus,
   PixPspAdapter,
 } from "./types";
-import { PIX_PSP_LEIGO_ERRORS, pixWebhookUrl } from "./types";
+import { PIX_PSP_LEIGO_ERRORS } from "./types";
 
 export const LYNXPIX_API_BASE = "https://lynxpix.cc/api/v1";
 const LYNXPIX_USER_AGENT = "ManosTech/1.0 (LynxPix API; server)";
@@ -373,9 +373,11 @@ export class LynxPixPixPspAdapter implements PixPspAdapter {
     // Cadastro automático (mesmo padrão do Mercado Pago): se a API não
     // aceitar o cadastro, a UI exibe a URL pronta para colar e o polling
     // cobre a venda. Nunca travar a configuração por causa do webhook.
+    // A URL manual é a que o chamador passou (a rota real, com a filial):
+    // nunca remontar aqui, para não exibir/cadastrar uma URL sem rota.
     const manual = {
       webhookId: null,
-      manualUrl: pixWebhookUrl("lynxpix"),
+      manualUrl: input.webhookUrl,
     };
     try {
       const existing =

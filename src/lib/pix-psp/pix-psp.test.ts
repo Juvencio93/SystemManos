@@ -7,7 +7,7 @@ import {
 } from "./lynxpix.adapter";
 import { MercadoPagoPixPspAdapter } from "./mercadopago.adapter";
 import { getPixPspAdapter, PIX_PSP_OPTIONS } from "./index";
-import { isPixPspProvider, pixWebhookUrl } from "./types";
+import { isPixPspProvider, pixPassWebhookUrl } from "./types";
 
 type MockFetchResult = { ok: boolean; status: number; body: unknown };
 type MockFetchHandler = (url: string, init?: RequestInit) => MockFetchResult;
@@ -38,25 +38,60 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("pixWebhookUrl / isPixPspProvider", () => {
+describe("pixPassWebhookUrl / isPixPspProvider", () => {
+  const branchId = "123e4567-e89b-12d3-a456-426614174000";
+
+  it("aponta para a rota real, com a filial, nos 4 PSPs", () => {
+    vi.stubEnv("VITE_SITE_URL", "");
+    vi.stubEnv("VERCEL_URL", "");
+    expect(pixPassWebhookUrl("asaas", branchId)).toBe(
+      `https://manostech-system.com.br/api/public/pix-pass-webhook/asaas/${branchId}`,
+    );
+    expect(pixPassWebhookUrl("mercadopago", branchId)).toBe(
+      `https://manostech-system.com.br/api/public/pix-pass-webhook/mercadopago/${branchId}`,
+    );
+    expect(pixPassWebhookUrl("efi", branchId)).toBe(
+      `https://manostech-system.com.br/api/public/pix-pass-webhook/efi/${branchId}`,
+    );
+    expect(pixPassWebhookUrl("lynxpix", branchId)).toBe(
+      `https://manostech-system.com.br/api/public/pix-pass-webhook/lynxpix/${branchId}`,
+    );
+  });
+
+  it("nunca gera a URL antiga sem rota (/api/public/pix-webhook/)", () => {
+    vi.stubEnv("VITE_SITE_URL", "");
+    vi.stubEnv("VERCEL_URL", "");
+    for (const provider of ["asaas", "mercadopago", "efi", "lynxpix"] as const) {
+      expect(pixPassWebhookUrl(provider, branchId)).not.toContain("/api/public/pix-webhook/");
+      expect(pixPassWebhookUrl(provider, branchId)).toContain(
+        `/api/public/pix-pass-webhook/${provider}/${branchId}`,
+      );
+    }
+  });
+
   it("usa o domínio de produção quando não há URL configurada", () => {
     vi.stubEnv("VITE_SITE_URL", "");
     vi.stubEnv("VERCEL_URL", "");
-    expect(pixWebhookUrl("asaas")).toBe(
-      "https://manostech-system.com.br/api/public/pix-webhook/asaas",
+    expect(pixPassWebhookUrl("asaas", branchId)).toBe(
+      `https://manostech-system.com.br/api/public/pix-pass-webhook/asaas/${branchId}`,
     );
-    expect(pixWebhookUrl("mercadopago")).toBe(
-      "https://manostech-system.com.br/api/public/pix-webhook/mercadopago",
-    );
-    expect(pixWebhookUrl("lynxpix")).toBe(
-      "https://manostech-system.com.br/api/public/pix-webhook/lynxpix",
+    expect(pixPassWebhookUrl("lynxpix", branchId)).toBe(
+      `https://manostech-system.com.br/api/public/pix-pass-webhook/lynxpix/${branchId}`,
     );
   });
 
   it("usa VITE_SITE_URL quando configurada", () => {
     vi.stubEnv("VITE_SITE_URL", "https://exemplo.com.br/");
-    expect(pixWebhookUrl("mercadopago")).toBe(
-      "https://exemplo.com.br/api/public/pix-webhook/mercadopago",
+    expect(pixPassWebhookUrl("mercadopago", branchId)).toBe(
+      `https://exemplo.com.br/api/public/pix-pass-webhook/mercadopago/${branchId}`,
+    );
+  });
+
+  it("usa VERCEL_URL quando não há VITE_SITE_URL", () => {
+    vi.stubEnv("VITE_SITE_URL", "");
+    vi.stubEnv("VERCEL_URL", "system-manos-abc123.vercel.app");
+    expect(pixPassWebhookUrl("efi", branchId)).toBe(
+      `https://system-manos-abc123.vercel.app/api/public/pix-pass-webhook/efi/${branchId}`,
     );
   });
 
@@ -405,20 +440,22 @@ describe("Mercado Pago getPaymentStatus", () => {
 });
 
 describe("Mercado Pago ensureWebhook", () => {
-  it("sem appId devolve a URL manual pronta para colar", async () => {
+  it("sem appId devolve a URL manual pronta para colar — a mesma que recebeu", async () => {
     const { calls } = mockFetch(() => {
       throw new Error("não deveria chamar a API sem appId");
     });
     const adapter = new MercadoPagoPixPspAdapter();
+    const webhookUrl =
+      "https://manostech-system.com.br/api/public/pix-pass-webhook/mercadopago/123e4567-e89b-12d3-a456-426614174000";
     await expect(
       adapter.ensureWebhook({
         accessToken: "token-valido",
-        webhookUrl: "https://manostech-system.com.br/api/public/pix-webhook/mercadopago",
+        webhookUrl,
         webhookToken: "segredo",
       }),
     ).resolves.toEqual({
       webhookId: null,
-      manualUrl: "https://manostech-system.com.br/api/public/pix-webhook/mercadopago",
+      manualUrl: webhookUrl,
     });
     expect(calls).toHaveLength(0);
   });
@@ -847,7 +884,7 @@ describe("LynxPix ensureWebhook", () => {
       expect(url).toBe("https://lynxpix.cc/api/v1/webhooks");
       expect(init?.method).toBe("POST");
       const body = parseBody(init);
-      expect(body["url"]).toBe("https://manostech-system.com.br/api/public/pix-webhook/lynxpix");
+      expect(body["url"]).toBe("https://manostech-system.com.br/api/public/pix-pass-webhook/lynxpix/123e4567-e89b-12d3-a456-426614174000");
       expect(body["events"]).toContain("charge.paid");
       expect(body["events"]).toContain("charge.refunded");
       expect(body["secret"]).toBe("segredo-webhook");
@@ -861,7 +898,7 @@ describe("LynxPix ensureWebhook", () => {
     await expect(
       adapter.ensureWebhook({
         accessToken: "lynx-valida",
-        webhookUrl: "https://manostech-system.com.br/api/public/pix-webhook/lynxpix",
+        webhookUrl: "https://manostech-system.com.br/api/public/pix-pass-webhook/lynxpix/123e4567-e89b-12d3-a456-426614174000",
         webhookToken: "segredo-webhook",
       }),
     ).resolves.toEqual({ webhookId: "wh_123" });
@@ -873,12 +910,12 @@ describe("LynxPix ensureWebhook", () => {
     await expect(
       adapter.ensureWebhook({
         accessToken: "lynx-valida",
-        webhookUrl: "https://manostech-system.com.br/api/public/pix-webhook/lynxpix",
+        webhookUrl: "https://manostech-system.com.br/api/public/pix-pass-webhook/lynxpix/123e4567-e89b-12d3-a456-426614174000",
         webhookToken: "segredo-webhook",
       }),
     ).resolves.toEqual({
       webhookId: null,
-      manualUrl: "https://manostech-system.com.br/api/public/pix-webhook/lynxpix",
+      manualUrl: "https://manostech-system.com.br/api/public/pix-pass-webhook/lynxpix/123e4567-e89b-12d3-a456-426614174000",
     });
   });
 });

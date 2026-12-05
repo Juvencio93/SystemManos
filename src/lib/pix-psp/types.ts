@@ -127,20 +127,33 @@ export const PIX_PSP_LEIGO_ERRORS = {
     "Não encontrei essa chave Pix ativa na conta LynxPix. Confira a chave no painel da LynxPix e tente de novo.",
 } as const;
 
-/**
- * Monta a URL pública do webhook do Caixa Extra para o PSP:
- * https://<site>/api/public/pix-webhook/<provider>.
- * Mesmo padrão de resolveSiteUrl (VITE_SITE_URL, senão VERCEL_URL);
- * sem nenhuma das duas, cai no domínio de produção.
- */
-export function pixWebhookUrl(provider: "asaas" | "mercadopago" | "lynxpix"): string {
+function pixSiteBaseUrl(): string {
   const explicit = process.env["VITE_SITE_URL"]?.trim();
-  const base = explicit
+  return explicit
     ? explicit.replace(/\/+$/, "")
     : process.env["VERCEL_URL"]?.trim()
       ? `https://${process.env["VERCEL_URL"].trim()}`.replace(/\/+$/, "")
       : "https://manostech-system.com.br";
-  return `${base}/api/public/pix-webhook/${provider}`;
+}
+
+/**
+ * URL real da rota de webhook do Caixa Extra, com a filial:
+ * https://<site>/api/public/pix-pass-webhook/<provider>/<branchId>.
+ * A rota é a única que existe (`pix-pass-webhook.$provider.$branchId`) —
+ * a filial faz parte do caminho porque a rota não a descobre sozinha.
+ * Mesmo padrão de resolveSiteUrl (VITE_SITE_URL, senão VERCEL_URL);
+ * sem nenhuma das duas, cai no domínio de produção.
+ *
+ * Vale para todos os PSPs (Asaas, Mercado Pago, EFI, LynxPix): é a URL
+ * que o PSP chama quando o pagamento é confirmado. O webhook continua
+ * sendo só gatilho — a baixa só acontece após confirmar status, valor
+ * e txid na API oficial do PSP (trava 2).
+ */
+export function pixPassWebhookUrl(
+  provider: PixPspProvider | "lynxpix",
+  branchId: string,
+): string {
+  return `${pixSiteBaseUrl()}/api/public/pix-pass-webhook/${provider}/${branchId}`;
 }
 
 export function isPixPspProvider(value: unknown): value is PixPspProvider {

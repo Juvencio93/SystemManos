@@ -22,7 +22,7 @@
  * `(supabaseAdmin as any).from(...)` e tipos locais abaixo.
  *
  * O módulo `@/lib/pix-psp` (adaptadores Asaas/Mercado Pago) é a outra
- * frente da PR 1: daqui só se usam `getPixPspAdapter`, `pixWebhookUrl`,
+ * frente da PR 1: daqui só se usam `getPixPspAdapter`, `pixPassWebhookUrl`,
  * `validateCredentials` e `ensureWebhook`.
  */
 import { createServerFn } from "@tanstack/react-start";
@@ -37,7 +37,7 @@ import {
 } from "@/lib/caixa-extra-overview";
 import { decryptSecret, encryptSecret, maskStoredSecret } from "@/lib/crypto.server";
 import { getBranchDisplayName, getCompanyDisplayName } from "@/lib/name-utils";
-import { getPixPspAdapter, pixWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
+import { getPixPspAdapter, pixPassWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
 
 const targetSchema = z.object({
   kind: z.enum(["company", "branch"]),
@@ -637,10 +637,12 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     }
 
     // Webhook: token novo a cada salvamento (32 bytes hex). A URL pública é
-    // a do helper do pix-psp (mesmo padrão de resolveSiteUrl, com fallback
-    // para o domínio de produção).
+    // a da rota real (`/api/public/pix-pass-webhook/<provider>/<branchId>`,
+    // helper do pix-psp, mesmo padrão de resolveSiteUrl, com fallback
+    // para o domínio de produção). A filial já foi exigida acima
+    // (`requireBranchId`), então o branchId existe aqui.
     const webhookToken = randomBytes(32).toString("hex");
-    const webhookUrl = pixWebhookUrl(data.provider);
+    const webhookUrl = pixPassWebhookUrl(data.provider, scope.branchId as string);
 
     let webhookId: string | null = existing?.webhook_id ?? null;
     let manualWebhookUrl: string | null = null;
