@@ -129,6 +129,23 @@ function parseMbps(value: string): number | null {
   return Math.round(mbps * 1000);
 }
 
+/**
+ * O toast nunca mostra JSON nem erro técnico: se a mensagem vier com cara
+ * de erro cru (JSON do Zod, stack, código), usa a genérica leiga.
+ */
+function friendlyToastError(error: unknown, fallback: string) {
+  const message = error instanceof Error ? error.message : "";
+  const trimmed = message.trim();
+  const looksTechnical =
+    !trimmed ||
+    trimmed.startsWith("[") ||
+    trimmed.startsWith("{") ||
+    trimmed.includes('"origin"') ||
+    trimmed.includes('"code"') ||
+    trimmed.includes("ZodError");
+  toast.error(looksTechnical ? fallback : message);
+}
+
 export function CaixaExtraConfig({
   kind,
   targetId,
@@ -153,6 +170,7 @@ export function CaixaExtraConfig({
   const [provider, setProvider] = useState<"asaas" | "mercadopago">("asaas");
   const [accessToken, setAccessToken] = useState("");
   const [pixKey, setPixKey] = useState("");
+  const [pixKeyError, setPixKeyError] = useState<string | null>(null);
   const [pixKeyType, setPixKeyType] = useState<"cpf" | "cnpj" | "email" | "phone" | "random">("random");
   const [pixKeyHolder, setPixKeyHolder] = useState("");
   const [manualOverride, setManualOverride] = useState(false);
@@ -177,6 +195,7 @@ export function CaixaExtraConfig({
     setProvider(config.provider === "mercadopago" ? "mercadopago" : "asaas");
     setAccessToken("");
     setPixKey(config.pixKey ?? "");
+    setPixKeyError(null);
     setPixKeyType((config.pixKeyType as typeof pixKeyType) ?? "random");
     setPixKeyHolder(config.pixKeyHolder ?? "");
     setManualOverride(config.manualOverride);
@@ -215,7 +234,8 @@ export function CaixaExtraConfig({
       }
       invalidate();
     },
-    onError: (error: Error) => toast.error(error.message || "Não foi possível salvar."),
+    onError: (error: Error) =>
+      friendlyToastError(error, "Não foi possível salvar. Confira os campos e tente de novo."),
   });
 
   const modeMutation = useMutation({
@@ -233,7 +253,8 @@ export function CaixaExtraConfig({
       toast.success(nextManual ? "Cobrança ativada agora." : "Cobrança manual desligada.");
       invalidate();
     },
-    onError: (error: Error) => toast.error(error.message || "Não foi possível mudar o modo."),
+    onError: (error: Error) =>
+      friendlyToastError(error, "Não foi possível mudar o modo. Tente de novo."),
   });
 
   const planMutation = useMutation({
@@ -264,7 +285,8 @@ export function CaixaExtraConfig({
       setShowPlanForm(false);
       invalidate();
     },
-    onError: (error: Error) => toast.error(error.message || "Não foi possível salvar o plano."),
+    onError: (error: Error) =>
+      friendlyToastError(error, "Não foi possível salvar o plano. Confira os campos e tente de novo."),
   });
 
   const togglePlanMutation = useMutation({
@@ -274,7 +296,8 @@ export function CaixaExtraConfig({
       toast.success(input.isActive ? "Plano ativado." : "Plano desativado.");
       invalidate();
     },
-    onError: (error: Error) => toast.error(error.message || "Não foi possível mudar o plano."),
+    onError: (error: Error) =>
+      friendlyToastError(error, "Não foi possível mudar o plano. Tente de novo."),
   });
 
   const copyText = async (text: string, label: string) => {
@@ -390,9 +413,14 @@ export function CaixaExtraConfig({
                 <Input
                   id={`pix-key-${targetId}`}
                   value={pixKey}
-                  onChange={(e) => setPixKey(e.target.value)}
+                  onChange={(e) => {
+                    setPixKey(e.target.value);
+                    if (pixKeyError) setPixKeyError(null);
+                  }}
                   placeholder="Chave Pix da conta do estabelecimento"
+                  aria-invalid={pixKeyError ? true : undefined}
                 />
+                {pixKeyError && <p className="text-xs text-red-400">{pixKeyError}</p>}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor={`pix-holder-${targetId}`}>Titular da chave</Label>
@@ -446,7 +474,13 @@ export function CaixaExtraConfig({
             <Button
               type="button"
               disabled={saveMutation.isPending || migrationRequired}
-              onClick={() => saveMutation.mutate()}
+              onClick={() => {
+                if (!pixKey.trim()) {
+                  setPixKeyError("Informe a chave Pix.");
+                  return;
+                }
+                saveMutation.mutate();
+              }}
             >
               {saveMutation.isPending && <Loader2 className="size-4 animate-spin" />}
               Validar e salvar Recebimento Pix

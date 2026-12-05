@@ -44,6 +44,23 @@ const targetSchema = z.object({
   targetId: z.string().uuid(),
 });
 
+/**
+ * Validação com mensagem leiga. O `.parse()` do Zod lança um ZodError cuja
+ * `message` é o JSON cru das issues — e esse JSON vazava para o toast da
+ * tela ("esses erros não podem aparecer"). Aqui o erro vira um `Error`
+ * comum com SOMENTE a mensagem da primeira issue, nunca o JSON, nunca
+ * `origin`/`code`/`path`/`minimum`.
+ */
+export function parseOrFriendlyError<T extends z.ZodTypeAny>(
+  schema: T,
+  data: unknown,
+): z.infer<T> {
+  const result = schema.safeParse(data);
+  if (result.success) return result.data;
+  const firstMessage = result.error.issues[0]?.message?.trim();
+  throw new Error(firstMessage || "Dados inválidos. Confira os campos e tente de novo.");
+}
+
 type Scope = {
   companyId: string;
   branchId: string | null;
@@ -360,7 +377,7 @@ const autoScheduleSchema = z.object({
   sun: dayWindowSchema.optional(),
 });
 
-const savePixConfigSchema = targetSchema.extend({
+export const savePixConfigSchema = targetSchema.extend({
   provider: z.enum(["asaas", "mercadopago"]),
   pixKey: z.string().trim().min(1, "Informe a chave Pix.").max(120),
   pixKeyType: z.enum(["cpf", "cnpj", "email", "phone", "random"]),
@@ -411,7 +428,7 @@ const planFieldsSchema = {
     .transform((value) => value ?? null),
 };
 
-const createPlanSchema = targetSchema.extend(planFieldsSchema);
+export const createPlanSchema = targetSchema.extend(planFieldsSchema);
 
 const updatePlanSchema = targetSchema
   .extend({ planId: z.string().uuid() })
@@ -513,7 +530,7 @@ function assertNoActivePlanWithName(duplicate: { id: string } | null) {
 
 export const getBranchPixConfig = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
-  .validator((data: unknown) => targetSchema.parse(data))
+  .validator((data: unknown) => parseOrFriendlyError(targetSchema, data))
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -559,7 +576,7 @@ export const getBranchPixConfig = createServerFn({ method: "GET" })
 
 export const saveBranchPixConfig = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((data: unknown) => savePixConfigSchema.parse(data))
+  .validator((data: unknown) => parseOrFriendlyError(savePixConfigSchema, data))
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     assertCanSavePixConfig(scope);
@@ -729,7 +746,7 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
 
 export const createPaidPlan = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((data: unknown) => createPlanSchema.parse(data))
+  .validator((data: unknown) => parseOrFriendlyError(createPlanSchema, data))
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     assertCanManagePlans(scope);
@@ -768,7 +785,7 @@ export const createPaidPlan = createServerFn({ method: "POST" })
 
 export const updatePaidPlan = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((data: unknown) => updatePlanSchema.parse(data))
+  .validator((data: unknown) => parseOrFriendlyError(updatePlanSchema, data))
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     assertCanManagePlans(scope);
@@ -807,7 +824,7 @@ export const updatePaidPlan = createServerFn({ method: "POST" })
 
 export const setPaidPlanActive = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((data: unknown) => setPlanActiveSchema.parse(data))
+  .validator((data: unknown) => parseOrFriendlyError(setPlanActiveSchema, data))
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     assertCanManagePlans(scope);
@@ -844,7 +861,7 @@ export const setPaidPlanActive = createServerFn({ method: "POST" })
 
 export const setPaidMode = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .validator((data: unknown) => setPaidModeSchema.parse(data))
+  .validator((data: unknown) => parseOrFriendlyError(setPaidModeSchema, data))
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     assertCanSavePixConfig(scope);
