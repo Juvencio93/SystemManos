@@ -1,6 +1,13 @@
 import { grantMatchesAssignment } from "./rb-inventory";
 import { createHmac, randomBytes } from "node:crypto";
 import { registerLead, resolvePortalTarget } from "@/lib/portal.server";
+import {
+  decidePixRadiusReply,
+  findPixPassById,
+  getBranchPixMode,
+  toPixRadiusPassState,
+  type PixGrantKind,
+} from "@/lib/pix-radius.server";
 
 const CREDENTIAL_TTL_MS = 10 * 60 * 1000;
 const USERNAME_PREFIX = "mt_";
@@ -134,6 +141,11 @@ function passwordFor(username: string) {
   return createHmac("sha256", credentialSecret()).update(username).digest("base64url");
 }
 
+/** Senha HMAC do grant (a mesma derivação do fluxo gratuito). */
+export function hotspotPasswordForUsername(username: string) {
+  return passwordFor(username);
+}
+
 export async function issueHotspotAccessGrant(
   admin: AdminClient,
   input: {
@@ -182,6 +194,114 @@ export async function issueHotspotAccessGrant(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Caixa Extra v1 — grants de cortesia e passe pago (PR 3, §4.5)
+// ---------------------------------------------------------------------------
+
+/** Marcador do grant pago/cortesia em `pending_checkin` (JSON, §4.5). */
+export type PixGrantMarker = {
+  kind: "pix_grace" | "pix_paid";
+  pass_id: string;
+  /** Segundos da cortesia (300, ou 120 em backoff) — só para pix_grace. */
+  session_seconds?: number;
+};
+
+/**
+ * Emite um grant de cortesia (`pix_grace`) ou de passe pago (`pix_paid`).
+ * Igual ao grant de lead, mas sem check-in de lead: o comprador nunca vira
+ * lead, nunca consome cota gratuita (D11) e nunca dispara régua.
+ *
+ * O grant usa o mesmo TTL de credencial de 10 min do fluxo gratuito (o
+ * CHECK da tabela limita expires_at a created_at + 15 min) e é reemitido
+ * a cada login/renovação — a sessão continua até o Session-Timeout
+ * fatiado em 2 h, que o RADIUS devolve a partir do passe.
+ * Grants anteriores do mesmo passe são revogados na emissão (um passe
+ * tem um grant ativo por vez; a sessão da RB não morre com a revogação —
+ * ela vive até o Session-Timeout).
+ */
+export async function issuePixAccessGrant(
+  admin: AdminClient,
+  input: {
+    deviceId: string;
+    assignmentVersion: number;
+    companyId: string;
+    portalTargetId: string;
+    portalTargetKind: "company" | "branch" | "event";
+    mac: string;
+    loginUrl: string;
+    grantKind: "pix_grace" | "pix_paid";
+    passId: string;
+    graceSessionSeconds?: number;
+  },
+): Promise<HotspotLogin> {
+  const mac = normalizeMacAddress(input.mac);
+  if (!mac) throw new Error("Não foi possível identificar o dispositivo no HotSpot.");
+
+  const { data: device, error: deviceError } = await (admin as any).from("hotspot_devices").select("*").eq("id", input.deviceId).maybeSingle();
+  if (deviceError || !device || !grantMatchesAssignment(device, {
+    device_id: input.deviceId, assignment_version: input.assignmentVersion, company_id: input.companyId,
+    portal_target_id: input.portalTargetId, portal_target_kind: input.portalTargetKind,
+  })) throw new Error("O vínculo da RB mudou ou não está liberado. Reconecte à rede.");
+  const safeLoginUrl = safeHotspotLoginUrl(input.loginUrl);
+  if (!safeLoginUrl) throw new Error("Não foi possível confirmar o endereço local do HotSpot.");
+
+  // Revoga grants anteriores do mesmo passe (cortesia e pago).
+  try {
+    const { data: previous } = await (admin as any)
+      .from("hotspot_access_grants")
+      .select("id, pending_checkin")
+      .eq("mac_address", mac)
+      .in("grant_kind", ["pix_grace", "pix_paid"])
+      .is("revoked_at", null);
+    const ids = Array.isArray(previous)
+      ? (previous as Array<{ id: string; pending_checkin: PixGrantMarker | null }>)
+          .filter((row) => row.pending_checkin?.pass_id === input.passId)
+          .map((row) => row.id)
+      : [];
+    if (ids.length > 0) {
+      await (admin as any)
+        .from("hotspot_access_grants")
+        .update({ revoked_at: new Date().toISOString() })
+        .in("id", ids);
+    }
+  } catch (error) {
+    console.error("[issuePixAccessGrant] Could not revoke previous pix grants", error);
+  }
+
+  const username = `${USERNAME_PREFIX}${randomBytes(24).toString("base64url")}`;
+  const expiresAt = new Date(Date.now() + CREDENTIAL_TTL_MS).toISOString();
+  const marker: PixGrantMarker = {
+    kind: input.grantKind,
+    pass_id: input.passId,
+    ...(input.grantKind === "pix_grace" && input.graceSessionSeconds
+      ? { session_seconds: input.graceSessionSeconds }
+      : {}),
+  };
+  const { error } = await (admin as any).from("hotspot_access_grants").insert({
+    device_id: input.deviceId,
+    assignment_version: input.assignmentVersion,
+    company_id: input.companyId,
+    portal_target_id: input.portalTargetId,
+    portal_target_kind: input.portalTargetKind,
+    username,
+    mac_address: mac,
+    expires_at: expiresAt,
+    grant_kind: input.grantKind,
+    pending_checkin: marker,
+  });
+  if (error) {
+    console.error("[issuePixAccessGrant]", error);
+    throw new Error("Não foi possível preparar o acesso ao Wi-Fi.");
+  }
+
+  return {
+    loginUrl: safeLoginUrl,
+    username,
+    password: passwordFor(username),
+    destination: null,
+  };
+}
+
 export async function authorizeHotspotAccess(
   admin: AdminClient,
   input: { username: string | null; mac: string | null; routerIdentity: string },
@@ -191,7 +311,7 @@ export async function authorizeHotspotAccess(
   const { data, error } = await (admin as any)
     .from("hotspot_access_grants")
     .select(
-      "id, device_id, assignment_version, username, mac_address, company_id, portal_target_id, portal_target_kind, pending_checkin, last_authenticated_at",
+      "id, device_id, assignment_version, username, mac_address, company_id, portal_target_id, portal_target_kind, grant_kind, pending_checkin, last_authenticated_at",
     )
     .eq("username", input.username)
     .is("revoked_at", null)
@@ -204,6 +324,21 @@ export async function authorizeHotspotAccess(
   // differently. The grant username is random, short-lived, and single-use;
   // accept a missing MAC while still rejecting a verifiable mismatch.
   if (mac && normalizeMacAddress(data.mac_address) !== mac) return null;
+
+  // Caixa Extra v1 (PR 3, §6.2): grants de cortesia/pago NÃO passam pela
+  // finalização de lead — o comprador nunca vira lead nem consome cota
+  // gratuita (D11). A resposta vem do passe vinculado ao grant.
+  const grantKind = (data.grant_kind as PixGrantKind | null) ?? "lead";
+  if (grantKind === "pix_grace" || grantKind === "pix_paid") {
+    return authorizePixGrant(admin, data, grantKind);
+  }
+
+  // Modo PAGO + grant de lead → 401: a sessão gratuita não atravessa a
+  // virada para o modo pago (caso 5, §6.2). O portal pago assume.
+  if (data.portal_target_kind === "branch") {
+    const { mode } = await getBranchPixMode(admin, data.portal_target_id as string);
+    if (mode === "pago") return null;
+  }
 
   // FreeRADIUS only calls this endpoint after the grant is valid and the RB
   // has accepted the credentials. Record the pending check-in exactly once;
@@ -264,28 +399,57 @@ export async function authorizeHotspotAccess(
     }
   }
 
+  const configuredPolicy = await loadHotspotPolicy(
+    admin,
+    data.company_id as string,
+    data.portal_target_id as string,
+    data.portal_target_kind as "company" | "branch" | "event",
+  );
+
+  return {
+    username: data.username as string,
+    password: passwordFor(data.username as string),
+    sessionTimeoutSeconds:
+      configuredPolicy?.session_timeout_seconds ?? DEFAULT_SESSION_TIMEOUT_SECONDS,
+    idleTimeoutSeconds: configuredPolicy?.idle_timeout_seconds ?? DEFAULT_IDLE_TIMEOUT_SECONDS,
+    downloadKbps: configuredPolicy?.download_kbps ?? DEFAULT_DOWNLOAD_KBPS,
+    uploadKbps: configuredPolicy?.upload_kbps ?? DEFAULT_UPLOAD_KBPS,
+  };
+}
+
+export type HotspotPolicy = {
+  session_timeout_seconds: number | null;
+  idle_timeout_seconds: number | null;
+  download_kbps: number | null;
+  upload_kbps: number | null;
+} | null;
+
+/**
+ * Política da filial (fallback para a empresa): valores da filial têm
+ * precedência; faltando, herdam da empresa. Usada pelo fluxo gratuito e
+ * pelo passe pago (o idle do pago vem daqui; o tempo e a banda vêm do passe).
+ */
+export async function loadHotspotPolicy(
+  admin: AdminClient,
+  companyId: string,
+  targetId: string,
+  targetKind: "company" | "branch" | "event",
+): Promise<HotspotPolicy> {
   const policyFields = "session_timeout_seconds, idle_timeout_seconds, download_kbps, upload_kbps";
   const companyPolicyQuery = () =>
     (admin as any)
       .from("hotspot_configs")
       .select(policyFields)
-      .eq("company_id", data.company_id)
+      .eq("company_id", companyId)
       .is("branch_id", null)
       .maybeSingle();
 
-  let configuredPolicy: {
-    session_timeout_seconds: number | null;
-    idle_timeout_seconds: number | null;
-    download_kbps: number | null;
-    upload_kbps: number | null;
-  } | null = null;
-
-  if (data.portal_target_kind === "branch") {
+  if (targetKind === "branch") {
     const { data: branchPolicy, error: branchPolicyError } = await (admin as any)
       .from("hotspot_configs")
       .select(policyFields)
-      .eq("company_id", data.company_id)
-      .eq("branch_id", data.portal_target_id)
+      .eq("company_id", companyId)
+      .eq("branch_id", targetId)
       .maybeSingle();
 
     if (branchPolicyError) {
@@ -310,7 +474,7 @@ export async function authorizeHotspotAccess(
       companyPolicy = data;
     }
 
-    configuredPolicy = {
+    return {
       session_timeout_seconds:
         branchPolicy?.session_timeout_seconds ?? companyPolicy?.session_timeout_seconds ?? null,
       idle_timeout_seconds:
@@ -318,21 +482,71 @@ export async function authorizeHotspotAccess(
       download_kbps: branchPolicy?.download_kbps ?? companyPolicy?.download_kbps ?? null,
       upload_kbps: branchPolicy?.upload_kbps ?? companyPolicy?.upload_kbps ?? null,
     };
-  } else {
-    const { data, error } = await companyPolicyQuery();
-    if (error) {
-      console.error("[authorizeHotspotAccess] Could not load hotspot policy", error);
-    }
-    configuredPolicy = data;
   }
 
+  const { data, error } = await companyPolicyQuery();
+  if (error) {
+    console.error("[authorizeHotspotAccess] Could not load hotspot policy", error);
+  }
+  return data as HotspotPolicy;
+}
+
+/**
+ * Caixa Extra v1 (PR 3, §6.2): autorização de um grant de cortesia ou de
+ * passe pago. A resposta vem do passe vinculado ao grant — nunca da
+ * política de lead. Devolve null (401) quando não há passe válido para
+ * este grant (sem passe, expirado, estornado ou fora do modo pago).
+ */
+async function authorizePixGrant(
+  admin: AdminClient,
+  grant: {
+    username: string;
+    company_id: string;
+    portal_target_id: string;
+    portal_target_kind: string;
+    pending_checkin: unknown;
+  },
+  grantKind: "pix_grace" | "pix_paid",
+) {
+  // Grants pagos só existem para filiais; qualquer outro alvo é negado.
+  if (grant.portal_target_kind !== "branch") return null;
+  const marker = (grant.pending_checkin ?? {}) as {
+    pass_id?: unknown;
+    session_seconds?: unknown;
+  };
+  if (typeof marker.pass_id !== "string" || !marker.pass_id) return null;
+
+  const { mode } = await getBranchPixMode(admin, grant.portal_target_id);
+  if (mode !== "pago") return null;
+
+  const passRow = await findPixPassById(admin, marker.pass_id);
+  const pass = toPixRadiusPassState(passRow);
+  if (!pass) return null;
+
+  const policy = await loadHotspotPolicy(
+    admin,
+    grant.company_id,
+    grant.portal_target_id,
+    "branch",
+  );
+  const reply = decidePixRadiusReply({
+    mode,
+    grantKind,
+    pass,
+    graceSessionSeconds:
+      typeof marker.session_seconds === "number" ? marker.session_seconds : null,
+    branchIdleTimeoutSeconds: policy?.idle_timeout_seconds ?? null,
+    branchDownloadKbps: policy?.download_kbps ?? null,
+    branchUploadKbps: policy?.upload_kbps ?? null,
+  });
+  if (!reply) return null;
+
   return {
-    username: data.username as string,
-    password: passwordFor(data.username as string),
-    sessionTimeoutSeconds:
-      configuredPolicy?.session_timeout_seconds ?? DEFAULT_SESSION_TIMEOUT_SECONDS,
-    idleTimeoutSeconds: configuredPolicy?.idle_timeout_seconds ?? DEFAULT_IDLE_TIMEOUT_SECONDS,
-    downloadKbps: configuredPolicy?.download_kbps ?? DEFAULT_DOWNLOAD_KBPS,
-    uploadKbps: configuredPolicy?.upload_kbps ?? DEFAULT_UPLOAD_KBPS,
+    username: grant.username,
+    password: passwordFor(grant.username),
+    sessionTimeoutSeconds: reply.sessionTimeoutSeconds,
+    idleTimeoutSeconds: reply.idleTimeoutSeconds,
+    downloadKbps: reply.downloadKbps,
+    uploadKbps: reply.uploadKbps,
   };
 }

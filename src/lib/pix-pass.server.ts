@@ -180,6 +180,9 @@ export type PixPassRow = {
   ip_address: string | null;
   device_type: string | null;
   rescue_code: string | null;
+  rescue_code_used_at: string | null;
+  grace_granted_at: string | null;
+  grace_count: number | null;
   paid_at: string | null;
   expires_at: string | null;
   qr_expires_at: string | null;
@@ -199,7 +202,7 @@ export type BranchPixConfigRow = {
 };
 
 export const PIX_PASS_COLUMNS =
-  "id, company_id, branch_id, plan_id, plan_name, duration_minutes, download_kbps, upload_kbps, amount_cents, psp_provider, psp_payment_id, txid, last_psp_sync_at, pix_payload, pix_qr_image, status, mac_address, ip_address, device_type, rescue_code, paid_at, expires_at, qr_expires_at, refunded_at, created_at";
+  "id, company_id, branch_id, plan_id, plan_name, duration_minutes, download_kbps, upload_kbps, amount_cents, psp_provider, psp_payment_id, txid, last_psp_sync_at, pix_payload, pix_qr_image, status, mac_address, ip_address, device_type, rescue_code, rescue_code_used_at, grace_granted_at, grace_count, paid_at, expires_at, qr_expires_at, refunded_at, created_at";
 
 export const PIX_CONFIG_COLUMNS =
   "id, company_id, branch_id, psp_provider, access_token_encrypted, webhook_token_encrypted, pix_key, status";
@@ -227,6 +230,32 @@ export async function findPixPassByPspPaymentId(
     .maybeSingle();
   if (error) throw error;
   return (data as PixPassRow | null) ?? null;
+}
+
+/**
+ * Passe pago ativo de um MAC na filial (PR 3, portal pago e RADIUS):
+ * o mais longevo, para a reconexão "sem pagar de novo" e para a tela de
+ * "Você já tem Wi-Fi pago". Um MAC rotacionado não encontra o passe —
+ * é o caso do resgate por código.
+ */
+export async function findActivePixPassForMac(
+  admin: any,
+  branchId: string,
+  mac: string,
+  now: Date = new Date(),
+): Promise<PixPassRow | null> {
+  const { data, error } = await admin
+    .from("wifi_paid_passes")
+    .select(PIX_PASS_COLUMNS)
+    .eq("branch_id", branchId)
+    .eq("mac_address", mac)
+    .eq("status", "paid")
+    .gt("expires_at", now.toISOString())
+    .order("expires_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error || !data) return null;
+  return data as PixPassRow;
 }
 
 export async function findBranchPixConfig(

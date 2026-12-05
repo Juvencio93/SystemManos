@@ -1,0 +1,629 @@
+/**
+ * Caixa Extra v1 — testes da cortesia, do passe pago e do resgate (PR 3).
+ *
+ * Cobre: cortesia só no clique (300 s, replay idempotente, 2 não pagas/24h
+ * por MAC, circuit breaker por filial, backoff 5 → 2 min), passe pago
+ * (grant pix_paid, MAC divergente → resgate), resgate (transferência +
+ * revogação do MAC antigo, escopo por filial, rate-limit por MAC e por
+ * filial com bloqueio de 15 min).
+ *
+ * O `admin` é falso (em memória, com `then` para o `await` direto do
+ * builder) e o `issuePixAccessGrant` real é exercitado (device falso com
+ * assignment válido). Nenhum teste toca na rede nem no banco real.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  decideGraceSessionSeconds,
+  grantPixGrace,
+  grantPixPaid,
+  redeemPixPass,
+  PIX_GRACE_MAX_UNPAID_PER_MAC_24H,
+} from "./pix-grant.server";
+
+const COMPANY_ID = "00000000-0000-4000-8000-000000000001";
+const BRANCH_ID = "00000000-0000-4000-8000-000000000002";
+const OTHER_BRANCH_ID = "00000000-0000-4000-8000-000000000003";
+const DEVICE_ID = "00000000-0000-4000-8000-000000000004";
+const MAC = "AA:BB:CC:DD:EE:FF";
+const NEW_MAC = "11:22:33:44:55:66";
+const LOGIN_ONLY = "http://192.168.88.1/login";
+
+const isoIn = (ms: number) => new Date(Date.now() + ms).toISOString();
+const isoAgo = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+beforeEach(() => {
+  process.env["HOTSPOT_CREDENTIAL_SECRET"] = "x".repeat(32);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  delete process.env["HOTSPOT_CREDENTIAL_SECRET"];
+});
+
+// ---------------------------------------------------------------------------
+// Admin falso (thenable): from()/rpc() com a superfície usada pelos grants.
+// ---------------------------------------------------------------------------
+
+type Row = Record<string, unknown>;
+
+class FakeQuery {
+  private filters: Array<(row: Row) => boolean> = [];
+  private patch: Row | null = null;
+  private inserted: Row | null = null;
+  private upserted: { row: Row; onConflict: string } | null = null;
+
+  constructor(
+    private readonly table: string,
+    private readonly store: Record<string, Row[]>,
+  ) {}
+
+  select(_cols: string): this {
+    return this;
+  }
+
+  eq(col: string, value: unknown): this {
+    this.filters.push((row) => row[col] === value);
+    return this;
+  }
+
+  is(col: string, value: unknown): this {
+    this.filters.push((row) => (value === null ? row[col] == null : row[col] === value));
+    return this;
+  }
+
+  gt(col: string, value: unknown): this {
+    this.filters.push(
+      (row) => row[col] != null && String(row[col]) > String(value),
+    );
+    return this;
+  }
+
+  gte(col: string, value: unknown): this {
+    this.filters.push(
+      (row) => row[col] != null && String(row[col]) >= String(value),
+    );
+    return this;
+  }
+
+  in(col: string, values: unknown[]): this {
+    this.filters.push((row) => values.includes(row[col]));
+    return this;
+  }
+
+  update(patch: Row): this {
+    this.patch = patch;
+    return this;
+  }
+
+  insert(row: Row): this {
+    this.inserted = { ...row, id: row["id"] ?? `fake-${Math.random().toString(36).slice(2)}` };
+    return this;
+  }
+
+  upsert(row: Row, options?: { onConflict?: string }): this {
+    this.upserted = { row, onConflict: options?.onConflict ?? "id" };
+    return this;
+  }
+
+  private rows(): Row[] {
+    return (this.store[this.table] ?? []).filter((row) =>
+      this.filters.every((filter) => filter(row)),
+    );
+  }
+
+  private execute(): { data: unknown; error: unknown } {
+    if (this.inserted) {
+      (this.store[this.table] ??= []).push(this.inserted);
+      return { data: this.inserted, error: null };
+    }
+    if (this.upserted) {
+      const rows = (this.store[this.table] ??= []);
+      const key = this.upserted.onConflict;
+      const index = rows.findIndex((row) => row[key] === this.upserted!.row[key]);
+      if (index >= 0) rows[index] = { ...rows[index], ...this.upserted.row };
+      else rows.push({ ...this.upserted.row });
+      return { data: this.upserted.row, error: null };
+    }
+    if (this.patch) {
+      for (const row of this.rows()) Object.assign(row, this.patch);
+      return { data: this.rows(), error: null };
+    }
+    return { data: this.rows(), error: null };
+  }
+
+  async maybeSingle() {
+    const result = this.execute();
+    const rows = Array.isArray(result.data) ? result.data : result.data ? [result.data] : [];
+    return { data: rows[0] ?? null, error: null };
+  }
+
+  async single() {
+    const result = await this.maybeSingle();
+    if (!result.data) return { data: null, error: { message: "not found" } };
+    return result;
+  }
+
+  then(resolve: (value: { data: unknown; error: unknown }) => unknown, reject?: (reason: unknown) => unknown) {
+    return Promise.resolve(this.execute()).then(resolve, reject);
+  }
+}
+
+function makeFakeAdmin(input: {
+  passes?: Row[];
+  configs?: Row[];
+  grants?: Row[];
+  handoffs?: Row[];
+  blocks?: Row[];
+}) {
+  const store: Record<string, Row[]> = {
+    wifi_paid_passes: [...(input.passes ?? [])],
+    branch_pix_configs: [...(input.configs ?? [])],
+    hotspot_access_grants: [...(input.grants ?? [])],
+    hotspot_portal_handoffs: [...(input.handoffs ?? [])],
+    wifi_pix_redeem_blocks: [...(input.blocks ?? [])],
+    hotspot_devices: [
+      {
+        id: DEVICE_ID,
+        company_id: COMPANY_ID,
+        branch_id: BRANCH_ID,
+        hotspot_config_id: "cfg-1",
+        assignment_version: 3,
+        assignment_applied_version: 3,
+        status: "operational",
+      },
+    ],
+  };
+  const buckets = new Map<string, { start: number; count: number }>();
+  const admin = {
+    _store: store,
+    _buckets: buckets,
+    from(table: string) {
+      return new FakeQuery(table, store);
+    },
+    async rpc(name: string, args: Record<string, unknown>) {
+      if (name !== "consume_portal_checkin_rate_limit") {
+        return { data: null, error: { message: `rpc desconhecida: ${name}` } };
+      }
+      const key = String(args["p_bucket_key"]);
+      const limit = Number(args["p_limit"]);
+      const windowSeconds = Number(args["p_window_seconds"]);
+      const nowMs = Date.now();
+      const bucket = buckets.get(key);
+      if (!bucket || nowMs >= bucket.start + windowSeconds * 1000) {
+        buckets.set(key, { start: nowMs, count: 1 });
+        return { data: true, error: null };
+      }
+      if (bucket.count >= limit) return { data: false, error: null };
+      bucket.count += 1;
+      return { data: true, error: null };
+    },
+  };
+  return admin as any;
+}
+
+function passRow(overrides: Row = {}): Row {
+  return {
+    id: "pass-1",
+    company_id: COMPANY_ID,
+    branch_id: BRANCH_ID,
+    plan_id: "plan-1",
+    plan_name: "1 hora",
+    duration_minutes: 60,
+    download_kbps: 20_000,
+    upload_kbps: 10_000,
+    amount_cents: 500,
+    psp_provider: "asaas",
+    psp_payment_id: "pay_123",
+    txid: "MT00ABCDEF1234567890ABCDEF12",
+    last_psp_sync_at: null,
+    pix_payload: "00020126...",
+    pix_qr_image: null,
+    status: "pending",
+    mac_address: MAC,
+    ip_address: "192.168.88.10",
+    device_type: "ios",
+    rescue_code: null,
+    rescue_code_used_at: null,
+    grace_granted_at: null,
+    grace_count: 0,
+    paid_at: null,
+    expires_at: null,
+    qr_expires_at: isoIn(10 * 60 * 1000),
+    refunded_at: null,
+    created_at: isoAgo(60 * 1000),
+    ...overrides,
+  };
+}
+
+function graceConfigRow(overrides: Row = {}): Row {
+  return {
+    branch_id: BRANCH_ID,
+    grace_backoff_threshold: 5,
+    grace_circuit_breaker_per_hour: 25,
+    ...overrides,
+  };
+}
+
+function handoffRow(overrides: Row = {}): Row {
+  return {
+    id: "handoff-1",
+    slug: "filial-teste",
+    device_id: DEVICE_ID,
+    assignment_version: 3,
+    mac_address: MAC,
+    ip_address: "192.168.88.10",
+    login_only_url: LOGIN_ONLY,
+    expires_at: isoIn(10 * 60 * 1000),
+    ...overrides,
+  };
+}
+
+function pixGrantRow(overrides: Row = {}): Row {
+  return {
+    id: `grant-${Math.random().toString(36).slice(2)}`,
+    username: `mt_${"a".repeat(32)}`,
+    mac_address: MAC,
+    grant_kind: "pix_grace",
+    pending_checkin: { kind: "pix_grace", pass_id: "pass-1", session_seconds: 300 },
+    expires_at: isoIn(10 * 60 * 1000),
+    revoked_at: null,
+    ...overrides,
+  };
+}
+
+describe("decideGraceSessionSeconds (backoff, trava 5)", () => {
+  it("5 min normal; 2 min acima do limiar", () => {
+    expect(decideGraceSessionSeconds(5, 5)).toBe(300);
+    expect(decideGraceSessionSeconds(6, 5)).toBe(120);
+    expect(decideGraceSessionSeconds(0, 5)).toBe(300);
+  });
+});
+
+describe("grantPixGrace", () => {
+  it("concede a cortesia no clique: grant pix_grace + credenciais + 300 s", async () => {
+    const admin = makeFakeAdmin({
+      passes: [passRow()],
+      configs: [graceConfigRow()],
+      handoffs: [handoffRow()],
+    });
+    const outcome = await grantPixGrace(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("granted");
+    if (outcome.outcome !== "granted") return;
+    expect(outcome.sessionSeconds).toBe(300);
+    expect(outcome.alreadyGranted).toBe(false);
+    expect(outcome.login.loginUrl).toBe(LOGIN_ONLY);
+    expect(outcome.login.username.startsWith("mt_")).toBe(true);
+    expect(outcome.login.password.length).toBeGreaterThan(10);
+    const grants = admin._store.hotspot_access_grants;
+    expect(grants).toHaveLength(1);
+    expect(grants[0].grant_kind).toBe("pix_grace");
+    expect((grants[0].pending_checkin as Row)["pass_id"]).toBe("pass-1");
+    const pass = admin._store.wifi_paid_passes[0];
+    expect(pass.grace_count).toBe(1);
+    expect(pass.grace_granted_at).not.toBeNull();
+  });
+
+  it("replay idempotente: segunda chamada devolve o grant ativo sem contar de novo", async () => {
+    const admin = makeFakeAdmin({
+      passes: [passRow({ grace_granted_at: isoAgo(60 * 1000), grace_count: 1 })],
+      configs: [graceConfigRow()],
+      handoffs: [handoffRow()],
+      grants: [pixGrantRow()],
+    });
+    const outcome = await grantPixGrace(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("granted");
+    if (outcome.outcome !== "granted") return;
+    expect(outcome.alreadyGranted).toBe(true);
+    expect(outcome.sessionSeconds).toBe(300);
+    expect(admin._store.hotspot_access_grants).toHaveLength(1);
+    expect(admin._store.wifi_paid_passes[0].grace_count).toBe(1);
+  });
+
+  it("backoff: mais de 5 não pagas na filial em 10 min → 120 s", async () => {
+    const recentUnpaid = Array.from({ length: 6 }, (_, i) =>
+      passRow({
+        id: `pass-old-${i}`,
+        txid: `MT00ABCDEF1234567890ABCDE${i}0`,
+        mac_address: `AA:BB:CC:DD:EE:${String(10 + i).padStart(2, "0")}`,
+        grace_granted_at: isoAgo(5 * 60 * 1000),
+        status: "pending",
+      }),
+    );
+    const admin = makeFakeAdmin({
+      passes: [passRow(), ...recentUnpaid],
+      configs: [graceConfigRow()],
+      handoffs: [handoffRow()],
+    });
+    const outcome = await grantPixGrace(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("granted");
+    if (outcome.outcome !== "granted") return;
+    expect(outcome.sessionSeconds).toBe(120);
+  });
+
+  it(`limite por MAC: ${PIX_GRACE_MAX_UNPAID_PER_MAC_24H} não pagas em 24h → negada`, async () => {
+    const oldGraces = [0, 1].map((i) =>
+      passRow({
+        id: `pass-old-${i}`,
+        txid: `MT00ABCDEF1234567890ABCDE${i}0`,
+        grace_granted_at: isoAgo(2 * 60 * 60 * 1000),
+        status: "expired",
+      }),
+    );
+    const admin = makeFakeAdmin({
+      passes: [passRow(), ...oldGraces],
+      configs: [graceConfigRow()],
+      handoffs: [handoffRow()],
+    });
+    const outcome = await grantPixGrace(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("denied");
+    if (outcome.outcome !== "denied") return;
+    expect(outcome.reason).toBe("grace_mac_limit");
+    expect(admin._store.hotspot_access_grants).toHaveLength(0);
+  });
+
+  it("circuit breaker: 25 cortesias na filial em 1h → negada", async () => {
+    const many = Array.from({ length: 25 }, (_, i) =>
+      passRow({
+        id: `pass-b-${i}`,
+        txid: `MT00ABCDEF1234567890ABC${String(i).padStart(2, "0")}0`,
+        mac_address: `AA:BB:CC:DD:${String(Math.floor(i / 100)).padStart(2, "0")}:${String(i % 100).padStart(2, "0")}`,
+        grace_granted_at: isoAgo(30 * 60 * 1000),
+        status: "pending",
+      }),
+    );
+    const admin = makeFakeAdmin({
+      passes: [passRow(), ...many],
+      configs: [graceConfigRow()],
+      handoffs: [handoffRow()],
+    });
+    const outcome = await grantPixGrace(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("denied");
+    if (outcome.outcome !== "denied") return;
+    expect(outcome.reason).toBe("grace_branch_limit");
+  });
+
+  it("passe já pago, QR expirado ou sem handoff → negada sem criar grant", async () => {
+    const paidAdmin = makeFakeAdmin({
+      passes: [passRow({ status: "paid", paid_at: isoAgo(1000), expires_at: isoIn(3600 * 1000) })],
+      configs: [graceConfigRow()],
+      handoffs: [handoffRow()],
+    });
+    expect(
+      (await grantPixGrace(paidAdmin, { txid: "MT00ABCDEF1234567890ABCDEF12", macAddress: MAC, handoffId: "handoff-1" })).outcome,
+    ).toBe("denied");
+
+    const noHandoffAdmin = makeFakeAdmin({
+      passes: [passRow()],
+      configs: [graceConfigRow()],
+      handoffs: [],
+    });
+    const noHandoff = await grantPixGrace(noHandoffAdmin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(noHandoff.outcome).toBe("denied");
+    if (noHandoff.outcome === "denied") expect(noHandoff.reason).toBe("no_handoff");
+  });
+});
+
+describe("grantPixPaid", () => {
+  it("passe pago → grant pix_paid com tempo restante", async () => {
+    const admin = makeFakeAdmin({
+      passes: [
+        passRow({
+          status: "paid",
+          paid_at: isoAgo(1000),
+          expires_at: isoIn(3600 * 1000),
+          rescue_code: "K7M9P2X4",
+        }),
+      ],
+      handoffs: [handoffRow()],
+    });
+    const outcome = await grantPixPaid(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("granted");
+    if (outcome.outcome !== "granted") return;
+    expect(outcome.login.username.startsWith("mt_")).toBe(true);
+    expect(outcome.passSecondsLeft).toBeGreaterThan(3500);
+    expect(outcome.passSecondsLeft).toBeLessThanOrEqual(3600);
+    expect(admin._store.hotspot_access_grants[0].grant_kind).toBe("pix_paid");
+  });
+
+  it("passe pendente ou MAC divergente → negada (MAC divergente aponta o resgate)", async () => {
+    const pendingAdmin = makeFakeAdmin({
+      passes: [passRow()],
+      handoffs: [handoffRow()],
+    });
+    const pending = await grantPixPaid(pendingAdmin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(pending.outcome).toBe("denied");
+
+    const paidAdmin = makeFakeAdmin({
+      passes: [
+        passRow({ status: "paid", paid_at: isoAgo(1000), expires_at: isoIn(3600 * 1000) }),
+      ],
+      handoffs: [handoffRow()],
+    });
+    const wrongMac = await grantPixPaid(paidAdmin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: NEW_MAC,
+      handoffId: "handoff-1",
+    });
+    expect(wrongMac.outcome).toBe("denied");
+    if (wrongMac.outcome === "denied") expect(wrongMac.reason).toBe("mac_mismatch");
+  });
+});
+
+describe("redeemPixPass (trava 3)", () => {
+  function paidPassWithCode(overrides: Row = {}): Row {
+    return passRow({
+      status: "paid",
+      paid_at: isoAgo(1000),
+      expires_at: isoIn(3600 * 1000),
+      rescue_code: "K7M9P2X4",
+      ...overrides,
+    });
+  }
+
+  it("código válido transfere o passe, revoga o grant antigo e devolve credenciais", async () => {
+    const admin = makeFakeAdmin({
+      passes: [paidPassWithCode()],
+      handoffs: [handoffRow({ mac_address: NEW_MAC })],
+      grants: [pixGrantRow({ grant_kind: "pix_paid", pending_checkin: { kind: "pix_paid", pass_id: "pass-1" } })],
+    });
+    const outcome = await redeemPixPass(admin, {
+      branchId: BRANCH_ID,
+      code: "K7M9-P2X4",
+      macAddress: NEW_MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("redeemed");
+    if (outcome.outcome !== "redeemed") return;
+    expect(outcome.login).not.toBeNull();
+    expect(outcome.login?.username.startsWith("mt_")).toBe(true);
+    expect(outcome.planName).toBe("1 hora");
+    const pass = admin._store.wifi_paid_passes[0];
+    expect(pass.mac_address).toBe(NEW_MAC);
+    expect(pass.rescue_code_used_at).not.toBeNull();
+    const oldGrant = admin._store.hotspot_access_grants.find(
+      (grant: Row) => grant["grant_kind"] === "pix_paid" && (grant["pending_checkin"] as Row)?.["pass_id"] === "pass-1" && grant["username"] === `mt_${"a".repeat(32)}`,
+    );
+    expect(oldGrant?.revoked_at).not.toBeNull();
+  });
+
+  it("código inválido, inexistente ou de outra filial → negada sem transferir", async () => {
+    const admin = makeFakeAdmin({
+      passes: [paidPassWithCode()],
+      handoffs: [handoffRow({ mac_address: NEW_MAC })],
+    });
+    const invalid = await redeemPixPass(admin, {
+      branchId: BRANCH_ID,
+      code: "K7M9-P2X0",
+      macAddress: NEW_MAC,
+      handoffId: "handoff-1",
+    });
+    expect(invalid.outcome).toBe("denied");
+    if (invalid.outcome === "denied") expect(invalid.reason).toBe("invalid_code");
+
+    const wrongBranch = await redeemPixPass(admin, {
+      branchId: OTHER_BRANCH_ID,
+      code: "K7M9P2X4",
+      macAddress: NEW_MAC,
+      handoffId: "handoff-1",
+    });
+    expect(wrongBranch.outcome).toBe("denied");
+    if (wrongBranch.outcome === "denied") expect(wrongBranch.reason).toBe("not_found");
+    expect(admin._store.wifi_paid_passes[0].mac_address).toBe(MAC);
+  });
+
+  it("passe expirado não resgata", async () => {
+    const admin = makeFakeAdmin({
+      passes: [paidPassWithCode({ expires_at: isoAgo(1000) })],
+      handoffs: [handoffRow({ mac_address: NEW_MAC })],
+    });
+    const outcome = await redeemPixPass(admin, {
+      branchId: BRANCH_ID,
+      code: "K7M9P2X4",
+      macAddress: NEW_MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("denied");
+    if (outcome.outcome === "denied") expect(outcome.reason).toBe("not_found");
+  });
+
+  it("sem handoff, a transferência vale e o login fica null (reconecta depois)", async () => {
+    const admin = makeFakeAdmin({
+      passes: [paidPassWithCode()],
+      handoffs: [],
+    });
+    const outcome = await redeemPixPass(admin, {
+      branchId: BRANCH_ID,
+      code: "K7M9P2X4",
+      macAddress: NEW_MAC,
+    });
+    expect(outcome.outcome).toBe("redeemed");
+    if (outcome.outcome !== "redeemed") return;
+    expect(outcome.login).toBeNull();
+    expect(admin._store.wifi_paid_passes[0].mac_address).toBe(NEW_MAC);
+  });
+
+  it("30 falhas na filial em 10 min → bloqueio de 15 min", async () => {
+    const admin = makeFakeAdmin({
+      passes: [paidPassWithCode()],
+      handoffs: [handoffRow({ mac_address: NEW_MAC })],
+    });
+    let lastOutcome: Awaited<ReturnType<typeof redeemPixPass>> | null = null;
+    for (let i = 0; i < 31; i += 1) {
+      lastOutcome = await redeemPixPass(admin, {
+        branchId: BRANCH_ID,
+        code: "AAAA2222",
+        macAddress: `AA:BB:CC:DD:EE:${String(i).padStart(2, "0")}`,
+        handoffId: "handoff-1",
+      });
+    }
+    expect(lastOutcome?.outcome).toBe("denied");
+    if (lastOutcome?.outcome === "denied") {
+      expect(lastOutcome.reason).toBe("branch_blocked");
+    }
+    expect(admin._store.wifi_pix_redeem_blocks).toHaveLength(1);
+    // Com o bloqueio ativo, até o código certo é negado.
+    const blocked = await redeemPixPass(admin, {
+      branchId: BRANCH_ID,
+      code: "K7M9P2X4",
+      macAddress: NEW_MAC,
+      handoffId: "handoff-1",
+    });
+    expect(blocked.outcome).toBe("denied");
+    if (blocked.outcome === "denied") expect(blocked.reason).toBe("branch_blocked");
+  });
+
+  it("6ª tentativa no mesmo MAC em 10 min → negada por rate-limit", async () => {
+    const admin = makeFakeAdmin({
+      passes: [paidPassWithCode()],
+      handoffs: [handoffRow({ mac_address: NEW_MAC })],
+    });
+    let lastOutcome: Awaited<ReturnType<typeof redeemPixPass>> | null = null;
+    for (let i = 0; i < 6; i += 1) {
+      lastOutcome = await redeemPixPass(admin, {
+        branchId: BRANCH_ID,
+        code: "ZZZZ9999".replace("9", "8"),
+        macAddress: NEW_MAC,
+        handoffId: "handoff-1",
+      });
+    }
+    expect(lastOutcome?.outcome).toBe("denied");
+    if (lastOutcome?.outcome === "denied") {
+      expect(lastOutcome.reason).toBe("too_many_attempts");
+    }
+  });
+});
