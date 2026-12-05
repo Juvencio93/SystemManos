@@ -169,7 +169,7 @@ export function CaixaExtraConfig({
   const togglePlan = useServerFn(setPaidPlanActive);
 
   const [expanded, setExpanded] = useState(defaultOpen);
-  const [provider, setProvider] = useState<"asaas" | "mercadopago">("asaas");
+  const [provider, setProvider] = useState<"asaas" | "mercadopago" | "lynxpix">("asaas");
   const [accessToken, setAccessToken] = useState("");
   const [pixKey, setPixKey] = useState("");
   const [pixKeyError, setPixKeyError] = useState<string | null>(null);
@@ -194,7 +194,11 @@ export function CaixaExtraConfig({
 
   useEffect(() => {
     if (!config || formLoadedFor === config.id) return;
-    setProvider(config.provider === "mercadopago" ? "mercadopago" : "asaas");
+    setProvider(
+      config.provider === "mercadopago" || config.provider === "lynxpix"
+        ? config.provider
+        : "asaas",
+    );
     setAccessToken("");
     setPixKey(config.pixKey ?? "");
     setPixKeyError(null);
@@ -236,7 +240,11 @@ export function CaixaExtraConfig({
       }),
     onSuccess: (result: any) => {
       if (result?.manualWebhookUrl) {
-        toast.success("Configuração salva. Cole a URL do webhook no painel do Mercado Pago.");
+        toast.success(
+          provider === "lynxpix"
+            ? "Configuração salva. Cole a URL do webhook no painel da LynxPix."
+            : "Configuração salva. Cole a URL do webhook no painel do Mercado Pago.",
+        );
       } else {
         toast.success("Recebimento Pix validado e salvo.");
       }
@@ -403,7 +411,7 @@ export function CaixaExtraConfig({
                 <Label htmlFor={`pix-provider-${targetId}`}>Provedor de pagamento</Label>
                 <Select
                   value={provider}
-                  onValueChange={(value) => setProvider(value as "asaas" | "mercadopago")}
+                  onValueChange={(value) => setProvider(value as "asaas" | "mercadopago" | "lynxpix")}
                 >
                   <SelectTrigger id={`pix-provider-${targetId}`}>
                     <SelectValue />
@@ -421,8 +429,15 @@ export function CaixaExtraConfig({
                   </SelectContent>
                 </Select>
                 <p className="text-xs text-muted-foreground">
-                  O cliente escolhe uma das três opções. A EFI Bank chega na Entrega 2.
+                  O cliente escolhe uma das quatro opções. A LynxPix é para quem não tem CNPJ
+                  (conta em CPF). A EFI Bank chega na Entrega 2.
                 </p>
+                {provider === "lynxpix" && (
+                  <p className="text-xs text-muted-foreground">
+                    LynxPix: taxa de R$ 1,00 + 1,5% por recebimento. Cole a API key da conta
+                    LynxPix do estabelecimento e a chave Pix que vai receber os pagamentos.
+                  </p>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor={`pix-key-type-${targetId}`}>Tipo da chave Pix</Label>
@@ -466,7 +481,9 @@ export function CaixaExtraConfig({
                 />
               </div>
               <div className="space-y-1.5 sm:col-span-2">
-                <Label htmlFor={`pix-token-${targetId}`}>Token de acesso do provedor</Label>
+                <Label htmlFor={`pix-token-${targetId}`}>
+                  {provider === "lynxpix" ? "API key da LynxPix" : "Token de acesso do provedor"}
+                </Label>
                 <Input
                   id={`pix-token-${targetId}`}
                   type="password"
@@ -475,18 +492,25 @@ export function CaixaExtraConfig({
                   placeholder={
                     config?.hasAccessToken
                       ? `Token salvo (${config.maskedAccessToken ?? "****"}) — cole um novo só para trocar`
-                      : "Cole o token de produção do provedor"
+                      : provider === "lynxpix"
+                        ? "Cole a API key da conta LynxPix do estabelecimento"
+                        : "Cole o token de produção do provedor"
                   }
                 />
                 <p className="text-xs text-muted-foreground">
-                  Use o token de <strong>produção</strong> — chave de testes é recusada. O token
-                  é cifrado antes de ir ao banco e nunca é exibido de volta.
+                  {provider === "lynxpix"
+                    ? "A API key é cifrada antes de ir ao banco e nunca é exibida de volta. Ao salvar, o sistema confirma a chave e a chave Pix ativa na conta."
+                    : "Use o token de produção — chave de testes é recusada. O token é cifrado antes de ir ao banco e nunca é exibido de volta."}
                 </p>
               </div>
             </div>
             {config?.manualWebhookUrl && (
               <div className="rounded-lg border border-amber-300/25 bg-amber-300/5 p-3 text-sm">
-                <p className="font-semibold">Cole esta URL no painel do Mercado Pago</p>
+                <p className="font-semibold">
+                  {config.provider === "lynxpix"
+                    ? "Cole esta URL no painel da LynxPix"
+                    : "Cole esta URL no painel do Mercado Pago"}
+                </p>
                 <p className="text-muted-foreground">
                   O cadastro automático do webhook não foi possível. Enquanto a URL não for
                   colada, a confirmação continua funcionando pelo botão “Já paguei, verificar
