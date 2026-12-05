@@ -22,7 +22,7 @@
  * `(supabaseAdmin as any).from(...)` e tipos locais abaixo.
  *
  * O módulo `@/lib/pix-psp` (adaptadores Asaas/Mercado Pago/EFI) é a outra
- * frente da PR 1: daqui só se usam `getPixPspAdapter`, `pixWebhookUrl`,
+ * frente da PR 1: daqui só se usam `getPixPspAdapter`, `pixPassWebhookUrl`,
  * `validateCredentials` e `ensureWebhook`. A EFI (Entrega 2) usa
  * `parseEfiCertificate` + `pixPassWebhookUrl` e guarda client_id/secret
  * e certificado cifrados (`enc:v1:`) — nunca token estático.
@@ -43,7 +43,6 @@ import {
   getPixPspAdapter,
   parseEfiCertificate,
   pixPassWebhookUrl,
-  pixWebhookUrl,
   type EfiCredentials,
   type PixPspProvider,
 } from "@/lib/pix-psp";
@@ -737,16 +736,18 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     }
 
     // Webhook: token novo a cada salvamento (32 bytes hex). A URL pública é
-    // a do helper do pix-psp (mesmo padrão de resolveSiteUrl, com fallback
-    // para o domínio de produção). A EFI precisa da URL real da rota, com
-    // a filial e `?hmac=<token>&ignorar=` (documentação oficial da Efí:
+    // a da rota real (`/api/public/pix-pass-webhook/<provider>/<branchId>`,
+    // helper do pix-psp, mesmo padrão de resolveSiteUrl, com fallback
+    // para o domínio de produção). A filial já foi exigida acima
+    // (`requireBranchId`), então o branchId existe aqui. A EFI precisa
+    // ainda de `?hmac=<token>&ignorar=` (documentação oficial da Efí:
     // o `hmac` é validado na rota e o `ignorar=` impede a Efí de
     // acrescentar `/pix` ao final da URL).
     const webhookToken = randomBytes(32).toString("hex");
     const webhookUrl =
       data.provider === "efi"
         ? `${pixPassWebhookUrl("efi", scope.branchId as string)}?hmac=${webhookToken}&ignorar=`
-        : pixWebhookUrl(data.provider);
+        : pixPassWebhookUrl(data.provider, scope.branchId as string);
 
     let webhookId: string | null = existing?.webhook_id ?? null;
     let manualWebhookUrl: string | null = null;

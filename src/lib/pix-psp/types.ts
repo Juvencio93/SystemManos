@@ -184,24 +184,26 @@ function pixSiteBaseUrl(): string {
 }
 
 /**
- * Monta a URL pública do webhook do Caixa Extra para o PSP:
- * https://<site>/api/public/pix-webhook/<provider>.
- * Mesmo padrão de resolveSiteUrl (VITE_SITE_URL, senão VERCEL_URL);
- * sem nenhuma das duas, cai no domínio de produção.
- */
-export function pixWebhookUrl(provider: "asaas" | "mercadopago" | "efi"): string {
-  return `${pixSiteBaseUrl()}/api/public/pix-webhook/${provider}`;
-}
-
-/**
  * URL real da rota de webhook do Caixa Extra, com a filial:
  * https://<site>/api/public/pix-pass-webhook/<provider>/<branchId>.
- * A EFI exige a filial na URL (a rota não descobre a filial sozinha) e
- * ainda recebe `?hmac=<token>&ignorar=`: o `hmac` é o token do webhook
- * da filial (a rota valida) e o `ignorar=` impede a EFI de acrescentar
- * `/pix` ao final da URL (documentação oficial da Efí).
+ * A rota é a única que existe (`pix-pass-webhook.$provider.$branchId`) —
+ * a filial faz parte do caminho porque a rota não a descobre sozinha.
+ * Mesmo padrão de resolveSiteUrl (VITE_SITE_URL, senão VERCEL_URL);
+ * sem nenhuma das duas, cai no domínio de produção.
+ *
+ * Vale para todos os PSPs (Asaas, Mercado Pago, EFI, LynxPix): é a URL
+ * que o PSP chama quando o pagamento é confirmado. O webhook continua
+ * sendo só gatilho — a baixa só acontece após confirmar status, valor
+ * e txid na API oficial do PSP (trava 2).
+ *
+ * A EFI ainda recebe `?hmac=<token>&ignorar=` na URL: o `hmac` é o token
+ * do webhook da filial (a rota valida) e o `ignorar=` impede a EFI de
+ * acrescentar `/pix` ao final da URL (documentação oficial da Efí).
  */
-export function pixPassWebhookUrl(provider: PixPspProvider, branchId: string): string {
+export function pixPassWebhookUrl(
+  provider: PixPspProvider | "lynxpix",
+  branchId: string,
+): string {
   return `${pixSiteBaseUrl()}/api/public/pix-pass-webhook/${provider}/${branchId}`;
 }
 
