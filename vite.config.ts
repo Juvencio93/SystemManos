@@ -110,17 +110,17 @@ export default defineConfig({
               groups: [
                 {
                   name: "vendor-react",
-                  test: /node_modules[\/\\](react|react-dom|scheduler)[\/\\]/,
+                  test: /node_modules[/\\](react|react-dom|scheduler)[/\\]/,
                   priority: 30,
                 },
                 {
                   name: "vendor-utils",
-                  test: /node_modules[\/\\](clsx|tailwind-merge|class-variance-authority)[\/\\]/,
+                  test: /node_modules[/\\](clsx|tailwind-merge|class-variance-authority)[/\\]/,
                   priority: 20,
                 },
                 {
                   name: "vendor-charts",
-                  test: /node_modules[\/\\](recharts|d3-[^/\\]+|victory-vendor|internmap|robust-predicates)[\/\\]/,
+                  test: /node_modules[/\\](recharts|d3-[^/\\]+|victory-vendor|internmap|robust-predicates)[/\\]/,
                   priority: 10,
                 },
               ],

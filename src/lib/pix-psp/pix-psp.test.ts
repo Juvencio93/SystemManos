@@ -76,9 +76,6 @@ describe("pixPassWebhookUrl / isPixPspProvider", () => {
     expect(pixPassWebhookUrl("asaas", branchId)).toBe(
       `https://manostech-system.com.br/api/public/pix-pass-webhook/asaas/${branchId}`,
     );
-    expect(pixPassWebhookUrl("lynxpix", branchId)).toBe(
-      `https://manostech-system.com.br/api/public/pix-pass-webhook/lynxpix/${branchId}`,
-    );
   });
 
   it("usa VITE_SITE_URL quando configurada", () => {
@@ -96,11 +93,10 @@ describe("pixPassWebhookUrl / isPixPspProvider", () => {
     );
   });
 
-  it("reconhece os quatro provedores", () => {
+  it("reconhece os três provedores", () => {
     expect(isPixPspProvider("asaas")).toBe(true);
     expect(isPixPspProvider("mercadopago")).toBe(true);
     expect(isPixPspProvider("efi")).toBe(true);
-    expect(isPixPspProvider("lynxpix")).toBe(true);
     expect(isPixPspProvider("pagbank")).toBe(false);
     expect(isPixPspProvider(null)).toBe(false);
   });
@@ -620,6 +616,22 @@ describe("Mercado Pago verifyPayment (trava 2)", () => {
       amountCents: 1000,
       txid: "TXID-MP-222",
     });
+  });
+});
+
+describe("LynxPix no pixPassWebhookUrl", () => {
+  const branchId = "123e4567-e89b-12d3-a456-426614174000";
+
+  it("inclui a LynxPix no domínio de produção", () => {
+    vi.stubEnv("VITE_SITE_URL", "");
+    vi.stubEnv("VERCEL_URL", "");
+    expect(pixPassWebhookUrl("lynxpix", branchId)).toBe(
+      `https://manostech-system.com.br/api/public/pix-pass-webhook/lynxpix/${branchId}`,
+    );
+  });
+
+  it("reconhece a LynxPix como quarto provedor", () => {
+    expect(isPixPspProvider("lynxpix")).toBe(true);
   });
 });
 

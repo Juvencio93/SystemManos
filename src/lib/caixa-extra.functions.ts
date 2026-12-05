@@ -26,6 +26,9 @@
  * frente da PR 1: daqui só se usam `getPixPspAdapter`, `pixPassWebhookUrl`,
  * `validateCredentials` e `ensureWebhook`.
  */
+// Import separado do bloco principal do pix-psp (mesmo módulo, outra
+// linha) para o diff desta frente não tocar na linha do webhook.
+import { lynxPixModeFromKey } from "@/lib/pix-psp";
 import { createServerFn } from "@tanstack/react-start";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -38,7 +41,7 @@ import {
 } from "@/lib/caixa-extra-overview";
 import { decryptSecret, encryptSecret, maskStoredSecret } from "@/lib/crypto.server";
 import { getBranchDisplayName, getCompanyDisplayName } from "@/lib/name-utils";
-import { getPixPspAdapter, lynxPixModeFromKey, pixPassWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
+import { getPixPspAdapter, pixPassWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
 
 const targetSchema = z.object({
   kind: z.enum(["company", "branch"]),
