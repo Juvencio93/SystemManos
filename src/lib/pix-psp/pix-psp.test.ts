@@ -1,0 +1,502 @@
+import { createHmac } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AsaasPixPspAdapter } from "./asaas.adapter";
+import { MercadoPagoPixPspAdapter } from "./mercadopago.adapter";
+import { getPixPspAdapter, PIX_PSP_OPTIONS } from "./index";
+import { isPixPspProvider, pixWebhookUrl } from "./types";
+
+type MockFetchResult = { ok: boolean; status: number; body: unknown };
+type MockFetchHandler = (url: string, init?: RequestInit) => MockFetchResult;
+
+function mockFetch(handler: MockFetchHandler) {
+  const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+  const fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, init });
+    const result = handler(url, init);
+    return {
+      ok: result.ok,
+      status: result.status,
+      json: async () => result.body,
+    };
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return { calls };
+}
+
+function parseBody(init?: RequestInit): Record<string, unknown> {
+  return JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+describe("pixWebhookUrl / isPixPspProvider", () => {
+  it("usa o domínio de produção quando não há URL configurada", () => {
+    vi.stubEnv("VITE_SITE_URL", "");
+    vi.stubEnv("VERCEL_URL", "");
+    expect(pixWebhookUrl("asaas")).toBe(
+      "https://manostech-system.com.br/api/public/pix-webhook/asaas",
+    );
+    expect(pixWebhookUrl("mercadopago")).toBe(
+      "https://manostech-system.com.br/api/public/pix-webhook/mercadopago",
+    );
+  });
+
+  it("usa VITE_SITE_URL quando configurada", () => {
+    vi.stubEnv("VITE_SITE_URL", "https://exemplo.com.br/");
+    expect(pixWebhookUrl("mercadopago")).toBe(
+      "https://exemplo.com.br/api/public/pix-webhook/mercadopago",
+    );
+  });
+
+  it("reconhece os três provedores", () => {
+    expect(isPixPspProvider("asaas")).toBe(true);
+    expect(isPixPspProvider("mercadopago")).toBe(true);
+    expect(isPixPspProvider("efi")).toBe(true);
+    expect(isPixPspProvider("pagbank")).toBe(false);
+    expect(isPixPspProvider(null)).toBe(false);
+  });
+});
+
+describe("Asaas validateCredentials", () => {
+  it("aceita token válido chamando a base de produção", async () => {
+    const { calls } = mockFetch((url) => {
+      expect(url).toBe("https://api.asaas.com/v3/payments?limit=1");
+      return { ok: true, status: 200, body: { data: [] } };
+    });
+    const adapter = new AsaasPixPspAdapter();
+    await expect(
+      adapter.validateCredentials({ accessToken: "token-valido" }),
+    ).resolves.toEqual({ ok: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url.startsWith("https://api.asaas.com/v3")).toBe(true);
+    expect(calls.some((call) => call.url.includes("sandbox"))).toBe(false);
+  });
+
+  it("401 vira erro leigo pedindo a chave de produção", async () => {
+    const { calls } = mockFetch(() => ({
+      ok: false,
+      status: 401,
+      body: { errors: [{ description: "invalid access token" }] },
+    }));
+    const adapter = new AsaasPixPspAdapter();
+    const result = await adapter.validateCredentials({
+      accessToken: "token-invalido",
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("chave de produção");
+      expect(result.error).not.toContain("401");
+      expect(result.error).not.toContain("invalid access token");
+    }
+    expect(calls.some((call) => call.url.includes("sandbox"))).toBe(false);
+  });
+
+  it("rejeita chave de testes: a produção responde 401 e o sandbox nunca é chamado", async () => {
+    const { calls } = mockFetch((url) => {
+      // Uma chave de testes só vale no sandbox; na produção ela é rejeitada.
+      expect(url.startsWith("https://api.asaas.com/v3")).toBe(true);
+      return { ok: false, status: 401, body: {} };
+    });
+    const adapter = new AsaasPixPspAdapter();
+    const result = await adapter.validateCredentials({
+      accessToken: "chave-de-testes",
+    });
+    expect(result).toEqual({
+      ok: false,
+      error:
+        "Não consegui validar a chave. Confira se é a chave de produção e tente de novo.",
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls.every((call) => !call.url.includes("sandbox"))).toBe(true);
+  });
+
+  it("falha de rede vira erro leigo de tentar de novo", async () => {
+    mockFetch(() => ({ ok: false, status: 503, body: {} }));
+    const adapter = new AsaasPixPspAdapter();
+    const result = await adapter.validateCredentials({
+      accessToken: "token-valido",
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("tente de novo em instantes");
+    }
+  });
+});
+
+describe("Asaas getPaymentStatus", () => {
+  it("mapeia RECEIVED/CONFIRMED→paid, OVERDUE→expired, DELETED→refunded", async () => {
+    mockFetch((url) => {
+      const statusById: Record<string, string> = {
+        pay_received: "RECEIVED",
+        pay_confirmed: "CONFIRMED",
+        pay_overdue: "OVERDUE",
+        pay_deleted: "DELETED",
+        pay_pending: "PENDING",
+      };
+      const id = url.split("/").pop() ?? "";
+      return {
+        ok: true,
+        status: 200,
+        body: { id, status: statusById[id] ?? "PENDING" },
+      };
+    });
+    const adapter = new AsaasPixPspAdapter();
+    const token = "token-valido";
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "pay_received" }),
+    ).resolves.toBe("paid");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "pay_confirmed" }),
+    ).resolves.toBe("paid");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "pay_overdue" }),
+    ).resolves.toBe("expired");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "pay_deleted" }),
+    ).resolves.toBe("refunded");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "pay_pending" }),
+    ).resolves.toBe("pending");
+  });
+});
+
+describe("Asaas createPixCharge", () => {
+  it("monta externalReference=txid e devolve payload e QR", async () => {
+    mockFetch((url, init) => {
+      if (url.includes("/customers?cpfCnpj=")) {
+        expect(url).toContain("12345678000195");
+        return { ok: true, status: 200, body: { data: [{ id: "cus_123" }] } };
+      }
+      if (url.endsWith("/payments") && init?.method === "POST") {
+        const body = parseBody(init);
+        expect(body["externalReference"]).toBe("TXID-TESTE-123");
+        expect(body["billingType"]).toBe("PIX");
+        expect(body["value"]).toBeCloseTo(19.9);
+        expect(body["customer"]).toBe("cus_123");
+        return { ok: true, status: 200, body: { id: "pay_123", status: "PENDING" } };
+      }
+      if (url.includes("/pixQrCode")) {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            payload: "000201PIX-TESTE",
+            encodedImage: "iVBORw0KGgo=",
+            expirationDate: "2026-12-05T12:10:00.000Z",
+          },
+        };
+      }
+      throw new Error(`URL não mockada: ${url}`);
+    });
+    const adapter = new AsaasPixPspAdapter();
+    const expiresAt = new Date("2026-12-05T12:10:00.000Z");
+    const charge = await adapter.createPixCharge({
+      amountCents: 1990,
+      txid: "TXID-TESTE-123",
+      expiresAt,
+      description: "Wi-Fi 1 hora",
+      accessToken: "token-valido",
+      companyDocument: "12.345.678/0001-95",
+      companyName: "Empresa Teste",
+    });
+    expect(charge).toEqual({
+      pspPaymentId: "pay_123",
+      txid: "TXID-TESTE-123",
+      payload: "000201PIX-TESTE",
+      qrCodeImage: "iVBORw0KGgo=",
+      expiresAt,
+    });
+  });
+
+  it("cria o cliente da empresa quando não existe", async () => {
+    const seen: string[] = [];
+    mockFetch((url, init) => {
+      seen.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.includes("/customers?cpfCnpj=")) {
+        return { ok: true, status: 200, body: { data: [] } };
+      }
+      if (url.endsWith("/customers") && init?.method === "POST") {
+        const body = parseBody(init);
+        expect(body["cpfCnpj"]).toBe("12345678000195");
+        expect(body["name"]).toBe("Empresa Teste");
+        return { ok: true, status: 201, body: { id: "cus_novo" } };
+      }
+      if (url.endsWith("/payments") && init?.method === "POST") {
+        return { ok: true, status: 200, body: { id: "pay_456", status: "PENDING" } };
+      }
+      if (url.includes("/pixQrCode")) {
+        return {
+          ok: true,
+          status: 200,
+          body: { payload: "000201PIX", encodedImage: "img", expirationDate: "" },
+        };
+      }
+      throw new Error(`URL não mockada: ${url}`);
+    });
+    const adapter = new AsaasPixPspAdapter();
+    const charge = await adapter.createPixCharge({
+      amountCents: 1000,
+      txid: "TXID-2",
+      expiresAt: new Date("2026-12-05T12:10:00.000Z"),
+      accessToken: "token-valido",
+      companyDocument: "12345678000195",
+      companyName: "Empresa Teste",
+    });
+    expect(charge.pspPaymentId).toBe("pay_456");
+    expect(seen.some((entry) => entry.startsWith("POST https://api.asaas.com/v3/customers"))).toBe(true);
+  });
+
+  it("sem documento da empresa, falha com erro leigo antes de chamar a API", async () => {
+    const { calls } = mockFetch(() => {
+      throw new Error("não deveria chamar a API sem documento");
+    });
+    const adapter = new AsaasPixPspAdapter();
+    await expect(
+      adapter.createPixCharge({
+        amountCents: 1000,
+        txid: "TXID-3",
+        expiresAt: new Date("2026-12-05T12:10:00.000Z"),
+        accessToken: "token-valido",
+      }),
+    ).rejects.toThrow("documento da empresa");
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("Asaas normalizeWebhookEvent", () => {
+  it("sem payment.id retorna null", () => {
+    const adapter = new AsaasPixPspAdapter();
+    expect(
+      adapter.normalizeWebhookEvent(
+        { event: "PAYMENT_RECEIVED", payment: { status: "RECEIVED" } },
+        new Headers(),
+      ),
+    ).toBeNull();
+    expect(
+      adapter.normalizeWebhookEvent({ event: "PAYMENT_RECEIVED" }, new Headers()),
+    ).toBeNull();
+    expect(adapter.normalizeWebhookEvent(null, new Headers())).toBeNull();
+  });
+
+  it("normaliza PAYMENT_RECEIVED com txid e valor", () => {
+    const adapter = new AsaasPixPspAdapter();
+    expect(
+      adapter.normalizeWebhookEvent(
+        {
+          event: "PAYMENT_RECEIVED",
+          payment: {
+            id: "pay_1",
+            status: "RECEIVED",
+            externalReference: "TXID-123",
+            value: 19.9,
+          },
+        },
+        new Headers(),
+      ),
+    ).toEqual({
+      pspPaymentId: "pay_1",
+      txid: "TXID-123",
+      amountCents: 1990,
+      status: "paid",
+      rawEventType: "PAYMENT_RECEIVED",
+    });
+  });
+});
+
+describe("Mercado Pago validateCredentials", () => {
+  it("401 vira erro leigo pedindo a chave de produção", async () => {
+    mockFetch((url) => {
+      expect(url).toBe("https://api.mercadopago.com/v1/payments/search?limit=1");
+      return { ok: false, status: 401, body: { message: "unauthorized" } };
+    });
+    const adapter = new MercadoPagoPixPspAdapter();
+    const result = await adapter.validateCredentials({
+      accessToken: "token-invalido",
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain("chave de produção");
+    }
+  });
+});
+
+describe("Mercado Pago createPixCharge", () => {
+  it("extrai qr_code e qr_code_base64 e usa external_reference=txid", async () => {
+    mockFetch((url, init) => {
+      expect(url).toBe("https://api.mercadopago.com/v1/payments");
+      expect(init?.method).toBe("POST");
+      const body = parseBody(init);
+      expect(body["transaction_amount"]).toBeCloseTo(19.9);
+      expect(body["payment_method_id"]).toBe("pix");
+      expect(body["external_reference"]).toBe("TXID-MP-123");
+      return {
+        ok: true,
+        status: 201,
+        body: {
+          id: 987654321,
+          status: "pending",
+          point_of_interaction: {
+            transaction_data: {
+              qr_code: "000201MP-TESTE",
+              qr_code_base64: "iVBORw0KGgo=",
+            },
+          },
+        },
+      };
+    });
+    const adapter = new MercadoPagoPixPspAdapter();
+    const expiresAt = new Date("2026-12-05T12:10:00.000Z");
+    const charge = await adapter.createPixCharge({
+      amountCents: 1990,
+      txid: "TXID-MP-123",
+      expiresAt,
+      description: "Wi-Fi 1 hora",
+      accessToken: "token-valido",
+    });
+    expect(charge).toEqual({
+      pspPaymentId: "987654321",
+      txid: "TXID-MP-123",
+      payload: "000201MP-TESTE",
+      qrCodeImage: "data:image/png;base64,iVBORw0KGgo=",
+      expiresAt,
+    });
+  });
+});
+
+describe("Mercado Pago getPaymentStatus", () => {
+  it("mapeia approved→paid, refunded→refunded, cancelled→expired", async () => {
+    mockFetch((url) => {
+      const statusById: Record<string, string> = {
+        "111": "approved",
+        "222": "refunded",
+        "333": "cancelled",
+        "444": "in_process",
+      };
+      const id = url.split("/").pop() ?? "";
+      return { ok: true, status: 200, body: { id, status: statusById[id] } };
+    });
+    const adapter = new MercadoPagoPixPspAdapter();
+    const token = "token-valido";
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "111" }),
+    ).resolves.toBe("paid");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "222" }),
+    ).resolves.toBe("refunded");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "333" }),
+    ).resolves.toBe("expired");
+    await expect(
+      adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "444" }),
+    ).resolves.toBe("pending");
+  });
+});
+
+describe("Mercado Pago ensureWebhook", () => {
+  it("sem appId devolve a URL manual pronta para colar", async () => {
+    const { calls } = mockFetch(() => {
+      throw new Error("não deveria chamar a API sem appId");
+    });
+    const adapter = new MercadoPagoPixPspAdapter();
+    await expect(
+      adapter.ensureWebhook({
+        accessToken: "token-valido",
+        webhookUrl: "https://manostech-system.com.br/api/public/pix-webhook/mercadopago",
+        webhookToken: "segredo",
+      }),
+    ).resolves.toEqual({
+      webhookId: null,
+      manualUrl: "https://manostech-system.com.br/api/public/pix-webhook/mercadopago",
+    });
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("Mercado Pago normalizeWebhookEvent", () => {
+  const secret = "segredo-teste";
+  const dataId = "987654321";
+  const requestId = "req-123";
+  const ts = "1704900000";
+  const canonical = `id:${dataId};request-id:${requestId};ts:${ts};`;
+  const validV1 = createHmac("sha256", secret).update(canonical).digest("hex");
+  const body = {
+    type: "payment",
+    action: "payment.updated",
+    data: { id: dataId },
+  };
+
+  it("com x-signature inválida retorna null", () => {
+    const adapter = new MercadoPagoPixPspAdapter();
+    const headers = new Headers({
+      "x-signature": `ts=${ts},v1=assinatura-invalida`,
+      "x-request-id": requestId,
+    });
+    expect(adapter.normalizeWebhookEvent(body, headers, secret)).toBeNull();
+  });
+
+  it("sem x-signature e com segredo configurado retorna null", () => {
+    const adapter = new MercadoPagoPixPspAdapter();
+    expect(
+      adapter.normalizeWebhookEvent(body, new Headers(), secret),
+    ).toBeNull();
+  });
+
+  it("com x-signature válida retorna o evento como gatilho (status pendente até a API confirmar)", () => {
+    const adapter = new MercadoPagoPixPspAdapter();
+    const headers = new Headers({
+      "x-signature": `ts=${ts},v1=${validV1}`,
+      "x-request-id": requestId,
+    });
+    expect(adapter.normalizeWebhookEvent(body, headers, secret)).toEqual({
+      pspPaymentId: dataId,
+      txid: null,
+      amountCents: null,
+      status: "pending",
+      rawEventType: "payment.updated",
+    });
+  });
+
+  it("sem segredo configurado aceita o evento como gatilho não-confiável", () => {
+    const adapter = new MercadoPagoPixPspAdapter();
+    expect(adapter.normalizeWebhookEvent(body, new Headers())).toEqual({
+      pspPaymentId: dataId,
+      txid: null,
+      amountCents: null,
+      status: "pending",
+      rawEventType: "payment.updated",
+    });
+  });
+
+  it("sem data.id retorna null", () => {
+    const adapter = new MercadoPagoPixPspAdapter();
+    expect(
+      adapter.normalizeWebhookEvent({ type: "payment", data: {} }, new Headers()),
+    ).toBeNull();
+  });
+});
+
+describe("getPixPspAdapter / PIX_PSP_OPTIONS", () => {
+  it("devolve o adapter certo por provedor", () => {
+    expect(getPixPspAdapter("asaas").provider).toBe("asaas");
+    expect(getPixPspAdapter("mercadopago").provider).toBe("mercadopago");
+  });
+
+  it("efi lança erro: chega na Entrega 2", () => {
+    expect(() => getPixPspAdapter("efi")).toThrow(
+      "EFI Bank chega na Entrega 2 do Caixa Extra v1.",
+    );
+  });
+
+  it("EFI aparece como indisponível nas opções do painel", () => {
+    expect(PIX_PSP_OPTIONS).toEqual([
+      { provider: "asaas", label: "Asaas (recomendado)", available: true },
+      { provider: "mercadopago", label: "Mercado Pago", available: true },
+      { provider: "efi", label: "EFI Bank (em breve)", available: false },
+    ]);
+  });
+});

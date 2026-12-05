@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
   Activity,
+  Banknote,
   Building2,
   CalendarDays,
   FileBarChart,
@@ -71,6 +72,13 @@ const NAV: NavItem[] = [
   },
   { to: "/empresas", label: "Empresas", icon: Building2, roles: ["adm", "revenda"], group: "Comercial" },
   { to: "/financeiro", label: "Financeiro", icon: Wallet, roles: ["adm", "revenda"], group: "Comercial" },
+  {
+    to: "/caixa-extra",
+    label: "Caixa Extra",
+    icon: Banknote,
+    roles: ["adm", "matriz", "filial", "revenda"],
+    group: "Comercial",
+  },
   { to: "/hotspot", label: "Hotspot", icon: Router, roles: ["adm"], group: "Operação" },
   { to: "/monitoramento", label: "Monitoramento", icon: Activity, roles: ["adm"], group: "Operação" },
   { to: "/estoque-rbs", label: "Estoque RBs", icon: Package, roles: ["adm"], group: "Operação" },
