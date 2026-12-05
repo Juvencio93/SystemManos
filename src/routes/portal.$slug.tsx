@@ -19,6 +19,7 @@ import { normalizeUrl, isSocialUrl } from "@/lib/url-utils";
 
 import { BannerCarousel } from "@/components/app/banner-carousel";
 import { PortalCouponBlock } from "@/components/app/portal-coupon-block";
+import { PORTAL_SUCCESS_HOLD_SECONDS, shouldHoldPortalSuccess } from "@/lib/portal-coupon";
 import { SponsorsCarousel } from "@/components/app/sponsors-carousel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -1481,34 +1482,60 @@ function PortalSuccess({
   // campanha por até 10s antes de ir para o login da RB. É o único momento
   // com a atenção dele garantida: a internet ainda não foi liberada e o
   // navegador cativo (CNA) mantém a janela aberta. O botão de pular aparece
-  // após 3s. Sem banner, sem demonstração e sem bloqueio, segue o
+  // após 3s. Sem banner, sem cupom, sem demonstração e sem bloqueio, segue o
   // redirecionamento de 700ms de antes.
+  //
+  // Hold do cupom (04/12, decisão do Gabriel): com cupom configurado, a
+  // tela segura como já faz com banner — sem isso, o redirecionamento de
+  // 700ms deixava o código visível por menos de 1s, sem tempo de ler e
+  // copiar. O hold só atrasa a exibição da tela de sucesso; a liberação do
+  // Wi-Fi em si não muda (o redirecionamento continua automático).
   const hasOffer = !isDemo && !done.checkinBlocked && !!routerLoginUrl && portal.bannerUrls.length > 0;
-  const [offerSecondsLeft, setOfferSecondsLeft] = useState(10);
+  const hasHold = shouldHoldPortalSuccess({
+    isDemo,
+    checkinBlocked: !!done.checkinBlocked,
+    hasBanner: portal.bannerUrls.length > 0,
+    hasRouterLogin: !!routerLoginUrl,
+    hasCoupon: !!portal.coupon,
+  });
+  // Hold só pelo cupom (sem banner): mostra a contagem e o botão de
+  // continuar junto do bloco do cupom. Com banner, a contagem e o botão já
+  // aparecem no bloco da oferta — não duplica.
+  const hasCouponOnlyHold = hasHold && !hasOffer && !!portal.coupon;
+  const [holdSecondsLeft, setHoldSecondsLeft] = useState(PORTAL_SUCCESS_HOLD_SECONDS);
   const goToRouter = useCallback(() => {
     if (routerLoginUrl) window.location.replace(routerLoginUrl);
   }, [routerLoginUrl]);
+  // Continuar na hora (botão do hold): vai para o login do roteador quando
+  // há um; senão, segue para o destino final da campanha.
+  const continueNow = useCallback(() => {
+    if (routerLoginUrl) {
+      goToRouter();
+      return;
+    }
+    if (finalRedirectUrl) window.location.replace(finalRedirectUrl);
+  }, [routerLoginUrl, finalRedirectUrl, goToRouter]);
 
   useEffect(() => {
-    if (!hasOffer || offerSecondsLeft <= 0) return;
-    const timer = window.setTimeout(() => setOfferSecondsLeft((current) => Math.max(0, current - 1)), 1000);
+    if (!hasHold || holdSecondsLeft <= 0) return;
+    const timer = window.setTimeout(() => setHoldSecondsLeft((current) => Math.max(0, current - 1)), 1000);
     return () => clearTimeout(timer);
-  }, [hasOffer, offerSecondsLeft]);
+  }, [hasHold, holdSecondsLeft]);
 
   useEffect(() => {
     if (isDemo || done.checkinBlocked || !routerLoginUrl) return;
 
     // The check-in was submitted by the visitor; from here on the RouterOS
     // authentication hand-off must be automatic, with no second tap required.
-    // While the offer hold is running, this effect waits: the countdown
+    // While the hold is running, this effect waits: the countdown
     // above drives the redirect when it reaches zero.
-    if (hasOffer && offerSecondsLeft > 0) return;
+    if (hasHold && holdSecondsLeft > 0) return;
     const timer = window.setTimeout(() => {
       goToRouter();
     }, 700);
 
     return () => clearTimeout(timer);
-  }, [done.checkinBlocked, isDemo, routerLoginUrl, hasOffer, offerSecondsLeft, goToRouter]);
+  }, [done.checkinBlocked, isDemo, routerLoginUrl, hasHold, holdSecondsLeft, goToRouter]);
 
   useEffect(() => {
     // For MikroTik, RouterOS redirects only after FreeRADIUS accepts the
@@ -1516,13 +1543,16 @@ function PortalSuccess({
     // even though the device has not obtained Internet access.
     if (isDemo || !finalRedirectUrl || isInIframe || done.hotspotAccess) return;
 
+    // Com cupom, segura a tela até a contagem zerar — o visitante precisa
+    // de tempo para ler e copiar o código antes do redirecionamento.
+    if (hasHold && holdSecondsLeft > 0) return;
     const timer = setTimeout(() => {
       // Use window.location.replace to prevent back-button loops and handle same-tab navigation
       window.location.replace(finalRedirectUrl);
     }, 3000);
 
     return () => clearTimeout(timer);
-  }, [finalRedirectUrl, isDemo, isInIframe, done.hotspotAccess]);
+  }, [finalRedirectUrl, isDemo, isInIframe, done.hotspotAccess, hasHold, holdSecondsLeft]);
 
   const theme = portalTheme(portal.appearance);
 
@@ -1539,7 +1569,7 @@ function PortalSuccess({
     <PortalShell appearance={portal.appearance} centerContent>
       <Card className={`overflow-hidden ${theme.cardClass}`} style={theme.cardStyle}>
         <CardContent className="space-y-6 p-10 text-center">
-          {hasOffer && offerSecondsLeft > 0 && (
+          {hasOffer && holdSecondsLeft > 0 && (
             <div className="space-y-3">
               <BannerCarousel
                 urls={portal.bannerUrls}
@@ -1547,9 +1577,9 @@ function PortalSuccess({
                 appearance={portal.appearance}
               />
               <p className="text-sm font-semibold text-[color:var(--portal-text)]">
-                Aproveite a oferta — seu Wi-Fi libera em {offerSecondsLeft}s
+                Aproveite a oferta — seu Wi-Fi libera em {holdSecondsLeft}s
               </p>
-              {offerSecondsLeft <= 7 && (
+              {holdSecondsLeft <= 7 && (
                 <Button
                   type="button"
                   variant="outline"
@@ -1597,6 +1627,30 @@ function PortalSuccess({
               <p className="mt-0.5 text-xs font-medium text-[color:var(--portal-muted)]">{portal.companyName}</p>
             )}
           </div>
+
+          {/* Hold do cupom (04/12): com cupom e sem banner, a contagem e o
+              botão de continuar aparecem junto do bloco do cupom — o
+              visitante tem até 10s para ler e copiar o código antes de o
+              Wi-Fi liberar. Com banner, a contagem já aparece no bloco da
+              oferta acima. */}
+          {hasCouponOnlyHold && holdSecondsLeft > 0 && (
+            <div className="space-y-3">
+              <p className="text-sm font-semibold text-[color:var(--portal-text)]">
+                Guarde seu cupom — seu Wi-Fi libera em {holdSecondsLeft}s
+              </p>
+              {holdSecondsLeft <= 7 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-12 w-full gap-2 border-[color:var(--portal-border)] bg-transparent text-[color:var(--portal-text)] transition-all hover:bg-[color:var(--portal-surface-alt)]"
+                  onClick={continueNow}
+                >
+                  <Wifi className="size-4" />
+                  <span>Continuar e conectar</span>
+                </Button>
+              )}
+            </div>
+          )}
 
           {/* Cupom pós-login (04/12): só aparece quando a campanha tem um
               código configurado — sem cupom, a tela de sucesso fica exatamente
