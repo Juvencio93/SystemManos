@@ -25,6 +25,7 @@ import type {
   NormalizedPixEvent,
   PixCharge,
   PixChargeInput,
+  PixPaymentCheck,
   PixPaymentStatus,
   PixPspAdapter,
 } from "./types";
@@ -128,9 +129,7 @@ async function findAsaasWebhook({
     accessToken,
     endpoint: "/webhooks?limit=100",
   });
-  const webhooks = Array.isArray(response?.data)
-    ? (response.data as AsaasWebhookSummary[])
-    : [];
+  const webhooks = Array.isArray(response?.data) ? (response.data as AsaasWebhookSummary[]) : [];
   return (
     webhooks.find((webhook) => webhook.url === webhookUrl) ??
     webhooks.find((webhook) => webhook.name === ASAAS_WEBHOOK_NAME) ??
@@ -236,10 +235,7 @@ export class AsaasPixPspAdapter implements PixPspAdapter {
       });
       return { ok: true };
     } catch (error) {
-      if (
-        error instanceof AsaasApiError &&
-        (error.status === 401 || error.status === 403)
-      ) {
+      if (error instanceof AsaasApiError && (error.status === 401 || error.status === 403)) {
         // Token inválido OU chave de testes: a produção rejeita os dois com
         // 401/403, e a mensagem leiga cobre os dois casos ("chave de produção").
         return { ok: false, error: PIX_PSP_LEIGO_ERRORS.invalidToken };
@@ -248,9 +244,7 @@ export class AsaasPixPspAdapter implements PixPspAdapter {
     }
   }
 
-  async createPixCharge(
-    input: PixChargeInput & { accessToken: string },
-  ): Promise<PixCharge> {
+  async createPixCharge(input: PixChargeInput & { accessToken: string }): Promise<PixCharge> {
     const companyDocument = onlyDigits(input.companyDocument);
     if (!companyDocument) {
       throw new Error(PIX_PSP_LEIGO_ERRORS.missingCompanyDocument);
@@ -294,27 +288,17 @@ export class AsaasPixPspAdapter implements PixPspAdapter {
         pspPaymentId: payment.id,
         txid: input.txid,
         payload: qrCode.payload,
-        qrCodeImage:
-          typeof qrCode.encodedImage === "string" ? qrCode.encodedImage : null,
+        qrCodeImage: typeof qrCode.encodedImage === "string" ? qrCode.encodedImage : null,
         expiresAt: input.expiresAt,
       };
     } catch (error) {
-      if (
-        error instanceof Error &&
-        error.message === PIX_PSP_LEIGO_ERRORS.missingCompanyDocument
-      ) {
+      if (error instanceof Error && error.message === PIX_PSP_LEIGO_ERRORS.missingCompanyDocument) {
         throw error;
       }
-      if (
-        error instanceof AsaasApiError &&
-        (error.status === 401 || error.status === 403)
-      ) {
+      if (error instanceof AsaasApiError && (error.status === 401 || error.status === 403)) {
         throw new Error(PIX_PSP_LEIGO_ERRORS.invalidTokenForCharge);
       }
-      if (
-        error instanceof Error &&
-        error.message === PIX_PSP_LEIGO_ERRORS.chargeFailed
-      ) {
+      if (error instanceof Error && error.message === PIX_PSP_LEIGO_ERRORS.chargeFailed) {
         throw error;
       }
       throw new Error(PIX_PSP_LEIGO_ERRORS.chargeFailed);
@@ -325,12 +309,25 @@ export class AsaasPixPspAdapter implements PixPspAdapter {
     accessToken: string;
     pspPaymentId: string;
   }): Promise<PixPaymentStatus> {
+    const check = await this.verifyPayment(input);
+    return check.status;
+  }
+
+  async verifyPayment(input: {
+    accessToken: string;
+    pspPaymentId: string;
+  }): Promise<PixPaymentCheck> {
     try {
       const payment = await fetchAsaasProduction({
         accessToken: input.accessToken,
         endpoint: `/payments/${encodeURIComponent(input.pspPaymentId)}`,
       });
-      return mapAsaasPaymentStatus(payment?.status);
+      const value = typeof payment?.value === "number" ? payment.value : null;
+      return {
+        status: mapAsaasPaymentStatus(payment?.status),
+        amountCents: value === null ? null : Math.round(value * 100),
+        txid: typeof payment?.externalReference === "string" ? payment.externalReference : null,
+      };
     } catch {
       throw new Error(PIX_PSP_LEIGO_ERRORS.statusFailed);
     }
@@ -365,10 +362,7 @@ export class AsaasPixPspAdapter implements PixPspAdapter {
     }
   }
 
-  normalizeWebhookEvent(
-    rawBody: unknown,
-    _headers: Headers,
-  ): NormalizedPixEvent | null {
+  normalizeWebhookEvent(rawBody: unknown, _headers: Headers): NormalizedPixEvent | null {
     // O token do webhook é validado na rota (comparado com o segredo
     // cifrado), não aqui — este método só normaliza o corpo.
     if (!rawBody || typeof rawBody !== "object") return null;
@@ -384,10 +378,7 @@ export class AsaasPixPspAdapter implements PixPspAdapter {
     const payment = body.payment;
     const paymentId = typeof payment?.id === "string" ? payment.id : null;
     if (!paymentId) return null;
-    const txid =
-      typeof payment?.externalReference === "string"
-        ? payment.externalReference
-        : null;
+    const txid = typeof payment?.externalReference === "string" ? payment.externalReference : null;
     const value = typeof payment?.value === "number" ? payment.value : null;
     return {
       pspPaymentId: paymentId,

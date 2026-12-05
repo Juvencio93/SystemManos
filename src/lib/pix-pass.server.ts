@@ -1,0 +1,655 @@
+/**
+ * Caixa Extra v1 — motor PIX (PR 2).
+ *
+ * Orquestra a venda paga por PIX: criação da cobrança, polling de status,
+ * webhook (só gatilho) e baixa idempotente. Server-side only.
+ *
+ * Travas aplicadas (ARQUITETURA.md §14):
+ * - Trava 2: o webhook é SÓ gatilho — a baixa só acontece após confirmar
+ *   status + valor exato + txid na API oficial do PSP (`verifyPayment`),
+ *   com claim atômico de 8 s em `last_psp_sync_at` (RPC
+ *   `claim_pix_pass_psp_sync`) antes da chamada externa, para webhook e
+ *   polling se serializarem e não queimarem o rate-limit do PSP.
+ * - Baixa idempotente pela RPC `settle_pix_pass` (PR 1): pagamento tardio
+ *   em passe `expired`/`refunded` NÃO libera (a RPC devolve `ignored`);
+ *   pagamento duplicado vira `duplicate`, nunca segundo passe ativo.
+ * - Estorno: `verifyAndRefundPixPass` confirma `refunded` na API do PSP e
+ *   marca o passe `refunded` pela RPC `refund_pix_pass` (migração da PR 2).
+ *   O acesso cai em no máximo 2 h pela fatia do Session-Timeout (trava 4,
+ *   decisão RADIUS — PR 3).
+ *
+ * Rate limits (§8.6, mesma RPC do portal `consume_portal_checkin_rate_limit`):
+ * - create: 10/min por IP+MAC; status: 1 req/2 s por txid; redeem: 5/10 min
+ *   por MAC (o resgate em si é PR 3 — o balde já fica definido aqui).
+ * Fail-open no limitador (padrão de `public-rate-limit.ts`): se a RPC
+ * falhar, o pedido segue e o erro vai para o log do servidor.
+ *
+ * Erros ao visitante: SEMPRE linguagem leiga, em pt-BR — nunca JSON
+ * técnico nem detalhe de PSP (regra do projeto).
+ *
+ * O que NÃO está aqui (PR 3/4): portal pago, cortesia, resgate, decisão
+ * RADIUS, relatório Caixa Extra, expurgo e kit .rsc.
+ */
+
+import { randomBytes } from "node:crypto";
+
+import { decryptSecret } from "@/lib/crypto.server";
+import { getPixPspAdapter, type PixPaymentCheck, type PixPspProvider } from "@/lib/pix-psp";
+
+/** QR expira em 10 min (spec §4, passo 5). */
+export const PIX_PASS_QR_MINUTES = 10;
+/** Claim atômico antes de consultar a API do PSP: 8 s (trava 2). */
+export const PIX_PASS_CLAIM_SECONDS = 8;
+/** Polling só consulta a API do PSP após 10 s sem webhook (§5.1). */
+export const PIX_PASS_POLL_MIN_AGE_SECONDS = 10;
+
+export const PIX_PASS_CREATE_LIMIT = 10;
+export const PIX_PASS_CREATE_WINDOW_SECONDS = 60;
+export const PIX_PASS_STATUS_LIMIT = 1;
+export const PIX_PASS_STATUS_WINDOW_SECONDS = 2;
+export const PIX_PASS_REDEEM_LIMIT = 5;
+export const PIX_PASS_REDEEM_WINDOW_SECONDS = 600;
+
+export const PIX_PASS_LEIGO_ERRORS = {
+  invalidData: "Dados inválidos. Confira e tente de novo.",
+  unknownDevice: "Não consegui identificar o aparelho. Reconecte ao Wi-Fi e tente de novo.",
+  planUnavailable: "Este plano não está mais disponível.",
+  salesUnavailable: "A venda por PIX não está disponível nesta unidade no momento.",
+  chargeFailed: "Não consegui gerar o PIX agora — tente de novo.",
+  passNotFound: "Não encontrei este pagamento. Gere um novo código PIX.",
+  tooManyAttempts: "Muitas tentativas. Aguarde um minuto e tente novamente.",
+  pollTooFast: "Aguarde um instante e tente de novo.",
+  unavailable: "Sistema indisponível no momento. Tente de novo em instantes.",
+} as const;
+
+// ---------------------------------------------------------------------------
+// txid — gerado pelo ManosTech, 26 caracteres (padrão BACEN 26–35)
+// ---------------------------------------------------------------------------
+
+const TXID_HEX = "0123456789ABCDEF";
+
+/**
+ * txid de 26 caracteres: prefixo `MT` + 2 hex do id da filial + 22 hex
+ * aleatórios (96 bits de entropia). Único global: a coluna `txid` tem
+ * UNIQUE e a cobrança do PSP carrega o mesmo valor em `externalReference`.
+ */
+export function generatePixTxid(branchId: string): string {
+  const branchHex = String(branchId || "").replace(/[^0-9a-fA-F]/g, "");
+  const branchPart = (branchHex.slice(0, 2) || "00").toUpperCase();
+  const entropy = randomBytes(11);
+  let randomPart = "";
+  for (const byte of entropy) {
+    randomPart += TXID_HEX.charAt(byte >> 4) + TXID_HEX.charAt(byte & 0x0f);
+  }
+  return `MT${branchPart}${randomPart}`;
+}
+
+export function isValidPixTxid(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9]{26,35}$/.test(value);
+}
+
+// ---------------------------------------------------------------------------
+// MAC — mesmo formato de normalizeMacAddress (hotspot-access.server.ts)
+// ---------------------------------------------------------------------------
+
+export function normalizePixMac(value: string | undefined | null): string | null {
+  if (!value) return null;
+  const hex = value.replace(/[^a-fA-F0-9]/g, "").toUpperCase();
+  if (!/^[0-9A-F]{12}$/.test(hex)) return null;
+  return hex.match(/.{2}/g)?.join(":") ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// IP do cliente + rate limit
+// ---------------------------------------------------------------------------
+
+export function getPixClientIp(request: Request): string {
+  return (
+    request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() ||
+    request.headers.get("cf-connecting-ip")?.trim() ||
+    request.headers.get("x-real-ip")?.trim() ||
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "unknown"
+  );
+}
+
+export function pixRateLimitBucket(kind: "create" | "status" | "redeem", key: string): string {
+  return `pix_pass_${kind}:${key}`;
+}
+
+export function pixCreateRateLimitBucket(ip: string, mac: string): string {
+  return pixRateLimitBucket("create", `${ip}:${mac}`);
+}
+
+export function pixStatusRateLimitBucket(txid: string): string {
+  return pixRateLimitBucket("status", txid);
+}
+
+export function pixRedeemRateLimitBucket(mac: string): string {
+  return pixRateLimitBucket("redeem", mac);
+}
+
+/** Consome 1 tentativa do balde. Falha da RPC = fail-open (segue). */
+export async function consumePixRateLimit(
+  admin: any,
+  bucket: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<boolean> {
+  try {
+    const { data, error } = await admin.rpc("consume_portal_checkin_rate_limit", {
+      p_bucket_key: bucket,
+      p_limit: limit,
+      p_window_seconds: windowSeconds,
+    });
+    if (error) {
+      console.error("[pix-pass] rate limiter error:", error);
+      return true;
+    }
+    return data === true;
+  } catch (error) {
+    console.error("[pix-pass] rate limiter error:", error);
+    return true;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Tipos das linhas do banco (campos usados pelo motor)
+// ---------------------------------------------------------------------------
+
+export type PixPassStatus = "pending" | "paid" | "expired" | "refunded";
+
+export type PixPassRow = {
+  id: string;
+  company_id: string;
+  branch_id: string;
+  plan_id: string | null;
+  plan_name: string | null;
+  duration_minutes: number | null;
+  download_kbps: number | null;
+  upload_kbps: number | null;
+  amount_cents: number | null;
+  psp_provider: PixPspProvider;
+  psp_payment_id: string | null;
+  txid: string;
+  last_psp_sync_at: string | null;
+  pix_payload: string | null;
+  pix_qr_image: string | null;
+  status: PixPassStatus;
+  mac_address: string | null;
+  ip_address: string | null;
+  device_type: string | null;
+  rescue_code: string | null;
+  paid_at: string | null;
+  expires_at: string | null;
+  qr_expires_at: string | null;
+  refunded_at: string | null;
+  created_at: string;
+};
+
+export type BranchPixConfigRow = {
+  id: string;
+  company_id: string;
+  branch_id: string;
+  psp_provider: PixPspProvider | null;
+  access_token_encrypted: string | null;
+  webhook_token_encrypted: string | null;
+  pix_key: string | null;
+  status: string;
+};
+
+export const PIX_PASS_COLUMNS =
+  "id, company_id, branch_id, plan_id, plan_name, duration_minutes, download_kbps, upload_kbps, amount_cents, psp_provider, psp_payment_id, txid, last_psp_sync_at, pix_payload, pix_qr_image, status, mac_address, ip_address, device_type, rescue_code, paid_at, expires_at, qr_expires_at, refunded_at, created_at";
+
+export const PIX_CONFIG_COLUMNS =
+  "id, company_id, branch_id, psp_provider, access_token_encrypted, webhook_token_encrypted, pix_key, status";
+
+export async function findPixPassByTxid(admin: any, txid: string): Promise<PixPassRow | null> {
+  const { data, error } = await admin
+    .from("wifi_paid_passes")
+    .select(PIX_PASS_COLUMNS)
+    .eq("txid", txid)
+    .maybeSingle();
+  if (error) throw error;
+  return (data as PixPassRow | null) ?? null;
+}
+
+export async function findPixPassByPspPaymentId(
+  admin: any,
+  provider: PixPspProvider,
+  pspPaymentId: string,
+): Promise<PixPassRow | null> {
+  const { data, error } = await admin
+    .from("wifi_paid_passes")
+    .select(PIX_PASS_COLUMNS)
+    .eq("psp_provider", provider)
+    .eq("psp_payment_id", pspPaymentId)
+    .maybeSingle();
+  if (error) throw error;
+  return (data as PixPassRow | null) ?? null;
+}
+
+export async function findBranchPixConfig(
+  admin: any,
+  branchId: string,
+): Promise<BranchPixConfigRow | null> {
+  const { data, error } = await admin
+    .from("branch_pix_configs")
+    .select(PIX_CONFIG_COLUMNS)
+    .eq("branch_id", branchId)
+    .maybeSingle();
+  if (error) throw error;
+  return (data as BranchPixConfigRow | null) ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Resposta pública de status (o que o portal pago mostra)
+// ---------------------------------------------------------------------------
+
+export type PublicPixPassStatus = {
+  txid: string;
+  status: PixPassStatus;
+  planName: string | null;
+  amountCents: number | null;
+  qrExpiresAt: string | null;
+  /** Segundos restantes do QR (0 quando expirado). */
+  qrSecondsLeft: number;
+  /** Segundos restantes do passe pago (0 quando não pago/expirado). */
+  passSecondsLeft: number;
+  expiresAt: string | null;
+  /** Código de resgate — só depois de pago (tela de sucesso). */
+  rescueCode: string | null;
+};
+
+export function toPublicPixPassStatus(
+  pass: PixPassRow,
+  now: Date = new Date(),
+): PublicPixPassStatus {
+  const nowMs = now.getTime();
+  const qrExpiresMs = pass.qr_expires_at ? Date.parse(pass.qr_expires_at) : NaN;
+  const expiresMs = pass.expires_at ? Date.parse(pass.expires_at) : NaN;
+  return {
+    txid: pass.txid,
+    status: pass.status,
+    planName: pass.plan_name,
+    amountCents: pass.amount_cents,
+    qrExpiresAt: pass.qr_expires_at,
+    qrSecondsLeft:
+      pass.status === "pending" && Number.isFinite(qrExpiresMs)
+        ? Math.max(0, Math.floor((qrExpiresMs - nowMs) / 1000))
+        : 0,
+    passSecondsLeft:
+      pass.status === "paid" && Number.isFinite(expiresMs)
+        ? Math.max(0, Math.floor((expiresMs - nowMs) / 1000))
+        : 0,
+    expiresAt: pass.expires_at,
+    rescueCode: pass.status === "paid" ? pass.rescue_code : null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Expiração preguiçosa do QR (sem sweep: o status marca ao consultar)
+// ---------------------------------------------------------------------------
+
+export async function expirePixPassIfQrElapsed(
+  admin: any,
+  pass: PixPassRow,
+  now: Date = new Date(),
+): Promise<PixPassRow> {
+  if (pass.status !== "pending" || !pass.qr_expires_at) return pass;
+  if (Date.parse(pass.qr_expires_at) > now.getTime()) return pass;
+  const { data, error } = await admin
+    .from("wifi_paid_passes")
+    .update({ status: "expired", updated_at: now.toISOString() })
+    .eq("id", pass.id)
+    .select(PIX_PASS_COLUMNS)
+    .single();
+  if (error || !data) {
+    console.error("[pix-pass] lazy QR expiry error:", error);
+    return { ...pass, status: "expired" };
+  }
+  return data as PixPassRow;
+}
+
+// ---------------------------------------------------------------------------
+// Verificação na API do PSP + baixa idempotente (trava 2)
+// ---------------------------------------------------------------------------
+
+export type SettlePixPassOutcome =
+  | { outcome: "applied"; expiresAt: string | null }
+  | { outcome: "duplicate" }
+  | { outcome: "ignored"; reason: string }
+  | {
+      outcome: "not_verified";
+      reason:
+        | "claim_lost"
+        | "config_unavailable"
+        | "psp_unavailable"
+        | "not_paid"
+        | "amount_mismatch"
+        | "txid_mismatch";
+    }
+  | { outcome: "refunded" };
+
+export type RefundPixPassOutcome =
+  | { outcome: "refunded" }
+  | { outcome: "duplicate" }
+  | { outcome: "ignored"; reason: string }
+  | {
+      outcome: "not_verified";
+      reason: "claim_lost" | "config_unavailable" | "psp_unavailable" | "not_refunded";
+    };
+
+type SettleRpcResult = {
+  result?: string;
+  expires_at?: string | null;
+};
+
+function mapSettleRpcResult(rpc: SettleRpcResult | null, lateReason: string): SettlePixPassOutcome {
+  if (!rpc || typeof rpc.result !== "string") {
+    return { outcome: "ignored", reason: "settle_unavailable" };
+  }
+  if (rpc.result === "applied") {
+    return { outcome: "applied", expiresAt: rpc.expires_at ?? null };
+  }
+  if (rpc.result === "duplicate") return { outcome: "duplicate" };
+  if (rpc.result === "ignored") return { outcome: "ignored", reason: lateReason };
+  return { outcome: "ignored", reason: rpc.result };
+}
+
+/**
+ * Claim atômico de 8 s (RPC `claim_pix_pass_psp_sync`, migração da PR 2):
+ * só quem ganhar o claim consulta a API do PSP. Webhook e polling
+ * concorrentes se serializam aqui — sem isso, 3 polls juntos disparariam
+ * 3 GETs na API do PSP antes da primeira dar baixa.
+ */
+export async function claimPixPassSync(admin: any, txid: string): Promise<boolean> {
+  const { data, error } = await admin.rpc("claim_pix_pass_psp_sync", {
+    p_txid: txid,
+  });
+  if (error) {
+    console.error("[pix-pass] claim error:", error);
+    return false;
+  }
+  return data === true;
+}
+
+async function loadPspAccessToken(
+  admin: any,
+  pass: PixPassRow,
+): Promise<{ adapterProvider: PixPspProvider; accessToken: string } | null> {
+  const config = await findBranchPixConfig(admin, pass.branch_id);
+  if (!config || config.status !== "active" || !config.access_token_encrypted) {
+    return null;
+  }
+  if (config.psp_provider !== pass.psp_provider) {
+    // A filial trocou de PSP depois da venda: o passe antigo continua
+    // válido e a confirmação usa o PSP gravado no passe (§7.1), mas o
+    // token atual é do PSP novo — sem token do PSP antigo, não há como
+    // confirmar. O polling/webhook registra e o suporte resolve com o txid.
+    return null;
+  }
+  let accessToken: string | null;
+  try {
+    accessToken = decryptSecret(config.access_token_encrypted) as string | null;
+  } catch {
+    return null;
+  }
+  if (!accessToken) return null;
+  return { adapterProvider: pass.psp_provider, accessToken };
+}
+
+/** Confere status + valor exato + txid da API do PSP contra o passe. */
+export function checkPixPaymentMatchesPass(
+  check: PixPaymentCheck,
+  pass: PixPassRow,
+): "match" | "amount_mismatch" | "txid_mismatch" | "not_paid" {
+  if (check.status !== "paid") return "not_paid";
+  if (check.amountCents !== null && pass.amount_cents !== null) {
+    if (check.amountCents !== pass.amount_cents) return "amount_mismatch";
+  }
+  if (check.txid !== null && check.txid !== pass.txid) return "txid_mismatch";
+  return "match";
+}
+
+/**
+ * Verifica o pagamento na API do PSP e dá baixa idempotente via
+ * `settle_pix_pass`. Nunca libera a partir do payload do webhook: o
+ * chamador passa só o passe — a prova vem da API oficial.
+ *
+ * Pagamento tardio (passe já `expired`/`refunded`) NÃO libera: a guarda
+ * aqui e a RPC devolvem `ignored`.
+ */
+export async function verifyAndSettlePixPass(
+  admin: any,
+  pass: PixPassRow,
+): Promise<SettlePixPassOutcome> {
+  if (pass.status !== "pending") {
+    return { outcome: "ignored", reason: `status_${pass.status}` };
+  }
+  if (!pass.psp_payment_id) {
+    return { outcome: "not_verified", reason: "not_paid" };
+  }
+
+  const claimed = await claimPixPassSync(admin, pass.txid);
+  if (!claimed) return { outcome: "not_verified", reason: "claim_lost" };
+
+  const credentials = await loadPspAccessToken(admin, pass);
+  if (!credentials) {
+    return { outcome: "not_verified", reason: "config_unavailable" };
+  }
+
+  let check: PixPaymentCheck;
+  try {
+    const adapter = getPixPspAdapter(credentials.adapterProvider);
+    check = await adapter.verifyPayment({
+      accessToken: credentials.accessToken,
+      pspPaymentId: pass.psp_payment_id,
+    });
+  } catch (error) {
+    console.error("[pix-pass] PSP verify error:", error);
+    return { outcome: "not_verified", reason: "psp_unavailable" };
+  }
+
+  if (check.status === "refunded") {
+    const refunded = await refundPixPassByPaymentId(admin, pass);
+    if (refunded.outcome === "refunded") return { outcome: "refunded" };
+    return { outcome: "ignored", reason: "refund_failed" };
+  }
+
+  const match = checkPixPaymentMatchesPass(check, pass);
+  if (match !== "match") {
+    if (match === "amount_mismatch" || match === "txid_mismatch") {
+      console.error(
+        `[pix-pass] PSP check mismatch (${match}) txid=${pass.txid} psp_payment_id=${pass.psp_payment_id}`,
+      );
+    }
+    return { outcome: "not_verified", reason: match };
+  }
+
+  const { data, error } = await admin.rpc("settle_pix_pass", {
+    p_txid: pass.txid,
+    p_psp_payment_id: pass.psp_payment_id,
+    p_amount_cents: pass.amount_cents,
+  });
+  if (error) {
+    console.error("[pix-pass] settle error:", error);
+    return { outcome: "ignored", reason: "settle_unavailable" };
+  }
+  return mapSettleRpcResult(data as SettleRpcResult | null, "late_payment");
+}
+
+async function refundPixPassByPaymentId(
+  admin: any,
+  pass: PixPassRow,
+): Promise<RefundPixPassOutcome> {
+  if (pass.status !== "paid" && pass.status !== "pending") {
+    return { outcome: "ignored", reason: `status_${pass.status}` };
+  }
+  if (!pass.psp_payment_id) {
+    return { outcome: "ignored", reason: "no_charge" };
+  }
+  const { data, error } = await admin.rpc("refund_pix_pass", {
+    p_psp_payment_id: pass.psp_payment_id,
+    p_psp_provider: pass.psp_provider,
+  });
+  if (error) {
+    console.error("[pix-pass] refund error:", error);
+    return { outcome: "ignored", reason: "refund_unavailable" };
+  }
+  const result = (data as SettleRpcResult | null)?.result;
+  if (result === "applied") return { outcome: "refunded" };
+  if (result === "duplicate") return { outcome: "duplicate" };
+  return { outcome: "ignored", reason: result ?? "refund_unavailable" };
+}
+
+/**
+ * Estorno: confirma `refunded` na API do PSP e marca o passe `refunded`
+ * (RPC `refund_pix_pass`, idempotente). Webhook de estorno é gatilho como
+ * qualquer outro — sem a confirmação na API, nada é revogado.
+ * O acesso cai em no máximo 2 h pela fatia do Session-Timeout (trava 4).
+ */
+export async function verifyAndRefundPixPass(
+  admin: any,
+  pass: PixPassRow,
+): Promise<RefundPixPassOutcome> {
+  if (pass.status !== "paid" && pass.status !== "pending") {
+    return { outcome: "ignored", reason: `status_${pass.status}` };
+  }
+  if (!pass.psp_payment_id) {
+    return { outcome: "ignored", reason: "no_charge" };
+  }
+
+  const claimed = await claimPixPassSync(admin, pass.txid);
+  if (!claimed) return { outcome: "not_verified", reason: "claim_lost" };
+
+  const credentials = await loadPspAccessToken(admin, pass);
+  if (!credentials) {
+    return { outcome: "not_verified", reason: "config_unavailable" };
+  }
+
+  let check: PixPaymentCheck;
+  try {
+    const adapter = getPixPspAdapter(credentials.adapterProvider);
+    check = await adapter.verifyPayment({
+      accessToken: credentials.accessToken,
+      pspPaymentId: pass.psp_payment_id,
+    });
+  } catch (error) {
+    console.error("[pix-pass] PSP refund verify error:", error);
+    return { outcome: "not_verified", reason: "psp_unavailable" };
+  }
+
+  if (check.status !== "refunded") {
+    return { outcome: "not_verified", reason: "not_refunded" };
+  }
+  return refundPixPassByPaymentId(admin, pass);
+}
+
+// ---------------------------------------------------------------------------
+// Log de entregas de webhook (wifi_pix_webhook_events — auditoria, não fila)
+// ---------------------------------------------------------------------------
+
+export async function logPixWebhookEvent(
+  admin: any,
+  input: {
+    provider: string;
+    branchId: string | null;
+    eventType: string;
+    pspPaymentId: string | null;
+    txid: string | null;
+    payload: unknown;
+    signatureValid: boolean | null;
+  },
+): Promise<string | null> {
+  try {
+    const { data, error } = await admin
+      .from("wifi_pix_webhook_events")
+      .insert({
+        psp_provider: input.provider,
+        branch_id: input.branchId,
+        event_type: input.eventType,
+        psp_payment_id: input.pspPaymentId,
+        txid: input.txid,
+        payload: input.payload ?? null,
+        signature_valid: input.signatureValid,
+      })
+      .select("id")
+      .single();
+    if (error || !data) {
+      console.error("[pix-pass] webhook log error:", error);
+      return null;
+    }
+    return (data as { id: string }).id;
+  } catch (error) {
+    console.error("[pix-pass] webhook log error:", error);
+    return null;
+  }
+}
+
+export async function updatePixWebhookEventResult(
+  admin: any,
+  eventId: string | null,
+  processingResult: "applied" | "duplicate" | "ignored" | "error",
+): Promise<void> {
+  if (!eventId) return;
+  try {
+    await admin
+      .from("wifi_pix_webhook_events")
+      .update({
+        processed_at: new Date().toISOString(),
+        processing_result: processingResult,
+      })
+      .eq("id", eventId);
+  } catch (error) {
+    console.error("[pix-pass] webhook log update error:", error);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Velocidade resolvida do passe (snapshot na compra — §4.2/§4.3)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_PAID_DOWNLOAD_KBPS = 10_000;
+const DEFAULT_PAID_UPLOAD_KBPS = 3_000;
+
+/**
+ * Velocidade do passe: a do plano, ou a da filial quando em branco
+ * (`hotspot_configs` da filial, depois da empresa, depois o padrão).
+ * Editar o plano depois nunca altera passes já vendidos (snapshot).
+ */
+export async function resolvePaidPassBandwidth(
+  admin: any,
+  companyId: string,
+  branchId: string,
+  plan: { download_kbps: number | null; upload_kbps: number | null },
+): Promise<{ downloadKbps: number; uploadKbps: number }> {
+  if (plan.download_kbps !== null && plan.upload_kbps !== null) {
+    return { downloadKbps: plan.download_kbps, uploadKbps: plan.upload_kbps };
+  }
+  let fallback: { download_kbps: number | null; upload_kbps: number | null } | null = null;
+  try {
+    const { data: branchConfig } = await admin
+      .from("hotspot_configs")
+      .select("download_kbps, upload_kbps")
+      .eq("company_id", companyId)
+      .eq("branch_id", branchId)
+      .maybeSingle();
+    fallback = branchConfig ?? null;
+    if (!fallback) {
+      const { data: companyConfig } = await admin
+        .from("hotspot_configs")
+        .select("download_kbps, upload_kbps")
+        .eq("company_id", companyId)
+        .is("branch_id", null)
+        .maybeSingle();
+      fallback = companyConfig ?? null;
+    }
+  } catch (error) {
+    console.error("[pix-pass] bandwidth fallback error:", error);
+  }
+  return {
+    downloadKbps: plan.download_kbps ?? fallback?.download_kbps ?? DEFAULT_PAID_DOWNLOAD_KBPS,
+    uploadKbps: plan.upload_kbps ?? fallback?.upload_kbps ?? DEFAULT_PAID_UPLOAD_KBPS,
+  };
+}

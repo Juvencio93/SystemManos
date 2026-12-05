@@ -71,10 +71,17 @@ export interface PixPspAdapter {
   /** Cria a cobrança PIX dinâmica. Erros lançados são mensagens leigas. */
   createPixCharge(input: PixChargeInput & { accessToken: string }): Promise<PixCharge>;
   /** Consulta o estado de uma cobrança (fallback do polling). Erros lançados são mensagens leigas. */
-  getPaymentStatus(input: {
-    accessToken: string;
-    pspPaymentId: string;
-  }): Promise<PixPaymentStatus>;
+  getPaymentStatus(input: { accessToken: string; pspPaymentId: string }): Promise<PixPaymentStatus>;
+  /**
+   * Confirmação na API oficial do PSP (trava 2, ARQUITETURA.md §8.2):
+   * devolve status + valor exato + txid da cobrança, para o motor comparar
+   * com o passe ANTES de dar baixa. A baixa nunca usa só o status:
+   * valor divergente ou txid diferente bloqueiam a liberação.
+   * O destino (chave PIX) é provado pelo próprio token: a consulta é feita
+   * na conta do estabelecimento daquela filial, então um pagamento de
+   * outra conta não aparece aqui. Erros lançados são mensagens leigas.
+   */
+  verifyPayment(input: { accessToken: string; pspPaymentId: string }): Promise<PixPaymentCheck>;
   /**
    * Cadastra o webhook do ManosTech no PSP. Quando o PSP não permite o
    * cadastro via API, devolve { webhookId: null, manualUrl } para a UI
@@ -99,8 +106,7 @@ export interface PixPspAdapter {
 
 /** Mensagens leigas compartilhadas pelos adapters (pt-BR, sem detalhe técnico). */
 export const PIX_PSP_LEIGO_ERRORS = {
-  invalidToken:
-    "Não consegui validar a chave. Confira se é a chave de produção e tente de novo.",
+  invalidToken: "Não consegui validar a chave. Confira se é a chave de produção e tente de novo.",
   validationUnavailable: "Não consegui validar agora — tente de novo em instantes.",
   chargeFailed: "Não consegui gerar o PIX agora — tente de novo.",
   invalidTokenForCharge:

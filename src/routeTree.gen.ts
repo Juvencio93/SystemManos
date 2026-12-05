@@ -61,6 +61,8 @@ import { Route as ApiInternalHotspotSyncAckRouteImport } from './routes/api/inte
 import { Route as ApiInternalMikrotikActivationRouteImport } from './routes/api/internal/mikrotik-activation'
 import { Route as ApiInternalRadiusAuthorizeRouteImport } from './routes/api/internal/radius-authorize'
 import { Route as ApiInternalRadiusConfigRouteImport } from './routes/api/internal/radius-config'
+import { Route as ApiPixPassCreateRouteImport } from './routes/api/pix-pass.create'
+import { Route as ApiPixPassStatusRouteImport } from './routes/api/pix-pass.status'
 import { Route as ApiPublicAsaasClientRouteImport } from './routes/api/public/asaas-client'
 import { Route as ApiPublicAsaasManagerRouteImport } from './routes/api/public/asaas-manager'
 import { Route as ApiPublicAsaasWebhookV2RouteImport } from './routes/api/public/asaas-webhook-v2'
@@ -75,6 +77,7 @@ import { Route as ApiPublicTelegramOperationalWebhookRouteImport } from './route
 import { Route as ApiPublicWhatsappWebhookRouteImport } from './routes/api/public/whatsapp-webhook'
 import { Route as GuestSSiteRouteImport } from './routes/guest/s/$site'
 import { Route as AuthenticatedFinanceiroReciboChargeIdRouteImport } from './routes/_authenticated/financeiro/recibo.$chargeId'
+import { Route as ApiPublicPixPassWebhookProviderBranchIdRouteImport } from './routes/api/public/pix-pass-webhook.$provider.$branchId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -359,6 +362,16 @@ const ApiInternalRadiusConfigRoute = ApiInternalRadiusConfigRouteImport.update({
   path: '/api/internal/radius-config',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPixPassCreateRoute = ApiPixPassCreateRouteImport.update({
+  id: '/api/pix-pass/create',
+  path: '/api/pix-pass/create',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPixPassStatusRoute = ApiPixPassStatusRouteImport.update({
+  id: '/api/pix-pass/status',
+  path: '/api/pix-pass/status',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPublicAsaasClientRoute = ApiPublicAsaasClientRouteImport.update({
   id: '/api/public/asaas-client',
   path: '/api/public/asaas-client',
@@ -437,6 +450,12 @@ const AuthenticatedFinanceiroReciboChargeIdRoute =
     path: '/recibo/$chargeId',
     getParentRoute: () => AuthenticatedFinanceiroRouteRoute,
   } as any)
+const ApiPublicPixPassWebhookProviderBranchIdRoute =
+  ApiPublicPixPassWebhookProviderBranchIdRouteImport.update({
+    id: '/api/public/pix-pass-webhook/$provider/$branchId',
+    path: '/api/public/pix-pass-webhook/$provider/$branchId',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -488,6 +507,8 @@ export interface FileRoutesByFullPath {
   '/api/internal/mikrotik-activation': typeof ApiInternalMikrotikActivationRoute
   '/api/internal/radius-authorize': typeof ApiInternalRadiusAuthorizeRoute
   '/api/internal/radius-config': typeof ApiInternalRadiusConfigRoute
+  '/api/pix-pass/create': typeof ApiPixPassCreateRoute
+  '/api/pix-pass/status': typeof ApiPixPassStatusRoute
   '/api/public/asaas-client': typeof ApiPublicAsaasClientRoute
   '/api/public/asaas-manager': typeof ApiPublicAsaasManagerRoute
   '/api/public/asaas-webhook-v2': typeof ApiPublicAsaasWebhookV2Route
@@ -504,6 +525,7 @@ export interface FileRoutesByFullPath {
   '/empresas/': typeof AuthenticatedEmpresasIndexRoute
   '/financeiro/': typeof AuthenticatedFinanceiroIndexRoute
   '/financeiro/recibo/$chargeId': typeof AuthenticatedFinanceiroReciboChargeIdRoute
+  '/api/public/pix-pass-webhook/$provider/$branchId': typeof ApiPublicPixPassWebhookProviderBranchIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -554,6 +576,8 @@ export interface FileRoutesByTo {
   '/api/internal/mikrotik-activation': typeof ApiInternalMikrotikActivationRoute
   '/api/internal/radius-authorize': typeof ApiInternalRadiusAuthorizeRoute
   '/api/internal/radius-config': typeof ApiInternalRadiusConfigRoute
+  '/api/pix-pass/create': typeof ApiPixPassCreateRoute
+  '/api/pix-pass/status': typeof ApiPixPassStatusRoute
   '/api/public/asaas-client': typeof ApiPublicAsaasClientRoute
   '/api/public/asaas-manager': typeof ApiPublicAsaasManagerRoute
   '/api/public/asaas-webhook-v2': typeof ApiPublicAsaasWebhookV2Route
@@ -570,6 +594,7 @@ export interface FileRoutesByTo {
   '/empresas': typeof AuthenticatedEmpresasIndexRoute
   '/financeiro': typeof AuthenticatedFinanceiroIndexRoute
   '/financeiro/recibo/$chargeId': typeof AuthenticatedFinanceiroReciboChargeIdRoute
+  '/api/public/pix-pass-webhook/$provider/$branchId': typeof ApiPublicPixPassWebhookProviderBranchIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -623,6 +648,8 @@ export interface FileRoutesById {
   '/api/internal/mikrotik-activation': typeof ApiInternalMikrotikActivationRoute
   '/api/internal/radius-authorize': typeof ApiInternalRadiusAuthorizeRoute
   '/api/internal/radius-config': typeof ApiInternalRadiusConfigRoute
+  '/api/pix-pass/create': typeof ApiPixPassCreateRoute
+  '/api/pix-pass/status': typeof ApiPixPassStatusRoute
   '/api/public/asaas-client': typeof ApiPublicAsaasClientRoute
   '/api/public/asaas-manager': typeof ApiPublicAsaasManagerRoute
   '/api/public/asaas-webhook-v2': typeof ApiPublicAsaasWebhookV2Route
@@ -639,6 +666,7 @@ export interface FileRoutesById {
   '/_authenticated/empresas/': typeof AuthenticatedEmpresasIndexRoute
   '/_authenticated/financeiro/': typeof AuthenticatedFinanceiroIndexRoute
   '/_authenticated/financeiro/recibo/$chargeId': typeof AuthenticatedFinanceiroReciboChargeIdRoute
+  '/api/public/pix-pass-webhook/$provider/$branchId': typeof ApiPublicPixPassWebhookProviderBranchIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -692,6 +720,8 @@ export interface FileRouteTypes {
     | '/api/internal/mikrotik-activation'
     | '/api/internal/radius-authorize'
     | '/api/internal/radius-config'
+    | '/api/pix-pass/create'
+    | '/api/pix-pass/status'
     | '/api/public/asaas-client'
     | '/api/public/asaas-manager'
     | '/api/public/asaas-webhook-v2'
@@ -708,6 +738,7 @@ export interface FileRouteTypes {
     | '/empresas/'
     | '/financeiro/'
     | '/financeiro/recibo/$chargeId'
+    | '/api/public/pix-pass-webhook/$provider/$branchId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -758,6 +789,8 @@ export interface FileRouteTypes {
     | '/api/internal/mikrotik-activation'
     | '/api/internal/radius-authorize'
     | '/api/internal/radius-config'
+    | '/api/pix-pass/create'
+    | '/api/pix-pass/status'
     | '/api/public/asaas-client'
     | '/api/public/asaas-manager'
     | '/api/public/asaas-webhook-v2'
@@ -774,6 +807,7 @@ export interface FileRouteTypes {
     | '/empresas'
     | '/financeiro'
     | '/financeiro/recibo/$chargeId'
+    | '/api/public/pix-pass-webhook/$provider/$branchId'
   id:
     | '__root__'
     | '/'
@@ -826,6 +860,8 @@ export interface FileRouteTypes {
     | '/api/internal/mikrotik-activation'
     | '/api/internal/radius-authorize'
     | '/api/internal/radius-config'
+    | '/api/pix-pass/create'
+    | '/api/pix-pass/status'
     | '/api/public/asaas-client'
     | '/api/public/asaas-manager'
     | '/api/public/asaas-webhook-v2'
@@ -842,6 +878,7 @@ export interface FileRouteTypes {
     | '/_authenticated/empresas/'
     | '/_authenticated/financeiro/'
     | '/_authenticated/financeiro/recibo/$chargeId'
+    | '/api/public/pix-pass-webhook/$provider/$branchId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -867,6 +904,8 @@ export interface RootRouteChildren {
   ApiInternalMikrotikActivationRoute: typeof ApiInternalMikrotikActivationRoute
   ApiInternalRadiusAuthorizeRoute: typeof ApiInternalRadiusAuthorizeRoute
   ApiInternalRadiusConfigRoute: typeof ApiInternalRadiusConfigRoute
+  ApiPixPassCreateRoute: typeof ApiPixPassCreateRoute
+  ApiPixPassStatusRoute: typeof ApiPixPassStatusRoute
   ApiPublicAsaasClientRoute: typeof ApiPublicAsaasClientRoute
   ApiPublicAsaasManagerRoute: typeof ApiPublicAsaasManagerRoute
   ApiPublicAsaasWebhookV2Route: typeof ApiPublicAsaasWebhookV2Route
@@ -880,6 +919,7 @@ export interface RootRouteChildren {
   ApiPublicTelegramOperationalWebhookRoute: typeof ApiPublicTelegramOperationalWebhookRoute
   ApiPublicWhatsappWebhookRoute: typeof ApiPublicWhatsappWebhookRoute
   GuestSSiteRoute: typeof GuestSSiteRoute
+  ApiPublicPixPassWebhookProviderBranchIdRoute: typeof ApiPublicPixPassWebhookProviderBranchIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -1248,6 +1288,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiInternalRadiusConfigRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/pix-pass/create': {
+      id: '/api/pix-pass/create'
+      path: '/api/pix-pass/create'
+      fullPath: '/api/pix-pass/create'
+      preLoaderRoute: typeof ApiPixPassCreateRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/pix-pass/status': {
+      id: '/api/pix-pass/status'
+      path: '/api/pix-pass/status'
+      fullPath: '/api/pix-pass/status'
+      preLoaderRoute: typeof ApiPixPassStatusRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/asaas-client': {
       id: '/api/public/asaas-client'
       path: '/api/public/asaas-client'
@@ -1345,6 +1399,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/financeiro/recibo/$chargeId'
       preLoaderRoute: typeof AuthenticatedFinanceiroReciboChargeIdRouteImport
       parentRoute: typeof AuthenticatedFinanceiroRouteRoute
+    }
+    '/api/public/pix-pass-webhook/$provider/$branchId': {
+      id: '/api/public/pix-pass-webhook/$provider/$branchId'
+      path: '/api/public/pix-pass-webhook/$provider/$branchId'
+      fullPath: '/api/public/pix-pass-webhook/$provider/$branchId'
+      preLoaderRoute: typeof ApiPublicPixPassWebhookProviderBranchIdRouteImport
+      parentRoute: typeof rootRouteImport
     }
   }
 }
@@ -1459,6 +1520,8 @@ const rootRouteChildren: RootRouteChildren = {
   ApiInternalMikrotikActivationRoute: ApiInternalMikrotikActivationRoute,
   ApiInternalRadiusAuthorizeRoute: ApiInternalRadiusAuthorizeRoute,
   ApiInternalRadiusConfigRoute: ApiInternalRadiusConfigRoute,
+  ApiPixPassCreateRoute: ApiPixPassCreateRoute,
+  ApiPixPassStatusRoute: ApiPixPassStatusRoute,
   ApiPublicAsaasClientRoute: ApiPublicAsaasClientRoute,
   ApiPublicAsaasManagerRoute: ApiPublicAsaasManagerRoute,
   ApiPublicAsaasWebhookV2Route: ApiPublicAsaasWebhookV2Route,
@@ -1473,6 +1536,8 @@ const rootRouteChildren: RootRouteChildren = {
     ApiPublicTelegramOperationalWebhookRoute,
   ApiPublicWhatsappWebhookRoute: ApiPublicWhatsappWebhookRoute,
   GuestSSiteRoute: GuestSSiteRoute,
+  ApiPublicPixPassWebhookProviderBranchIdRoute:
+    ApiPublicPixPassWebhookProviderBranchIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
