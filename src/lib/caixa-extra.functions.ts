@@ -30,7 +30,13 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import {
+  summarizeCaixaExtraOverview,
+  type CaixaExtraOverviewRow,
+  type CaixaExtraOverviewTotals,
+} from "@/lib/caixa-extra-overview";
 import { decryptSecret, encryptSecret, maskStoredSecret } from "@/lib/crypto.server";
+import { getBranchDisplayName, getCompanyDisplayName } from "@/lib/name-utils";
 import { getPixPspAdapter, pixWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
 
 const targetSchema = z.object({
@@ -161,7 +167,10 @@ function isMissingCaixaExtraTable(error: unknown): boolean {
 
   const message = source.toLowerCase();
   const mentionsTable =
-    message.includes("branch_pix_configs") || message.includes("wifi_paid_plans");
+    message.includes("branch_pix_configs") ||
+    message.includes("wifi_paid_plans") ||
+    message.includes("wifi_paid_passes") ||
+    message.includes("wifi_paid_charges");
   return (
     message.includes("42p01") ||
     message.includes("pgrst205") ||
@@ -868,4 +877,195 @@ export const setPaidMode = createServerFn({ method: "POST" })
       throw new Error("Não foi possível atualizar o modo de cobrança.");
     }
     return { success: true, config: toPublicConfig(updated as BranchPixConfigRow) };
+  });
+
+// ---------------------------------------------------------------------------
+// Visão geral (rota /caixa-extra)
+// ---------------------------------------------------------------------------
+
+export type CaixaExtraOverviewResponse = {
+  role: Scope["role"];
+  rows: CaixaExtraOverviewRow[];
+  totals: CaixaExtraOverviewTotals;
+  migrationRequired: boolean;
+};
+
+type OverviewCompanyRow = {
+  id: string;
+  name: string;
+  trade_name: string | null;
+  legal_name: string | null;
+  reseller_id: string | null;
+};
+
+type OverviewBranchRow = {
+  id: string;
+  company_id: string;
+  name: string;
+  trade_name: string | null;
+  legal_name: string | null;
+  reseller_id: string | null;
+  is_headquarters: boolean | null;
+};
+
+const ZERO_TOTALS: CaixaExtraOverviewTotals = {
+  activePlans: 0,
+  paidPasses: 0,
+  revenueTodayCents: 0,
+  revenue7dCents: 0,
+  revenue30dCents: 0,
+};
+
+/**
+ * Unidades no escopo do usuário + agregados por filial (PSP, planos
+ * ativos, passes pagos, receita hoje/7d/30d).
+ *
+ * Escopo (mesmo padrão de `resolveScope`): adm vê todas as filiais;
+ * matriz só as da própria empresa; filial só a dela; revenda só as
+ * empresas/filiais do próprio reseller_id (reseller da filial, ou da
+ * empresa quando a filial não tem um próprio).
+ *
+ * A unidade é a FILIAL (a sede não tem Caixa Extra: a PR 1 configura o
+ * recebimento por filial). `getPortals` não serve aqui: ele devolve itens
+ * de portal (sedes + filiais + eventos) pelo client com RLS, sem os
+ * agregados e sem distinguir a unidade de cobrança.
+ */
+export const listCaixaExtraOverview = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }): Promise<CaixaExtraOverviewResponse> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+
+    const { data: roles, error: rolesError } = await admin
+      .from("user_roles")
+      .select("role, company_id, branch_id, reseller_id")
+      .eq("user_id", context.userId);
+    if (rolesError) throw new Error("Não foi possível validar as permissões.");
+
+    const primaryRole = ([...(roles ?? [])] as UserRoleRow[]).sort(
+      (a, b) => ROLE_PRIORITY.indexOf(a.role) - ROLE_PRIORITY.indexOf(b.role),
+    )[0];
+    if (!primaryRole) throw new Error("Usuário sem perfil de acesso configurado.");
+    const role = primaryRole.role;
+
+    const [{ data: companies, error: companiesError }, { data: branches, error: branchesError }] =
+      await Promise.all([
+        admin.from("companies").select("id, name, trade_name, legal_name, reseller_id"),
+        admin
+          .from("branches")
+          .select("id, company_id, name, trade_name, legal_name, reseller_id, is_headquarters"),
+      ]);
+    if (companiesError || branchesError) {
+      throw new Error("Não foi possível listar as unidades do Caixa Extra.");
+    }
+
+    const companyById = new Map<string, OverviewCompanyRow>(
+      ((companies as OverviewCompanyRow[] | null) ?? []).map((company) => [company.id, company]),
+    );
+    const allBranches = (branches as OverviewBranchRow[] | null) ?? [];
+
+    const inScope = (branch: OverviewBranchRow): boolean => {
+      // A sede (is_headquarters) não é unidade de Caixa Extra.
+      if (branch.is_headquarters) return false;
+      if (role === "adm") return true;
+      if (role === "matriz") return branch.company_id === primaryRole.company_id;
+      if (role === "filial") return branch.id === primaryRole.branch_id;
+      if (role === "revenda") {
+        if (!primaryRole.reseller_id) return false;
+        const companyResellerId = companyById.get(branch.company_id)?.reseller_id ?? null;
+        return (
+          branch.reseller_id === primaryRole.reseller_id ||
+          companyResellerId === primaryRole.reseller_id
+        );
+      }
+      return false;
+    };
+
+    const units = allBranches.filter(inScope).map((branch) => {
+      const company = companyById.get(branch.company_id);
+      return {
+        branchId: branch.id,
+        companyId: branch.company_id,
+        companyName: getCompanyDisplayName(company ?? null),
+        branchName: getBranchDisplayName(branch),
+      };
+    });
+
+    if (units.length === 0) {
+      return { role, rows: [], totals: ZERO_TOTALS, migrationRequired: false };
+    }
+
+    const branchIds = units.map((unit) => unit.branchId);
+    try {
+      const [
+        { data: configs, error: configsError },
+        { data: plans, error: plansError },
+        { data: passes, error: passesError },
+      ] = await Promise.all([
+        admin
+          .from("branch_pix_configs")
+          .select("branch_id, psp_provider, status")
+          .in("branch_id", branchIds),
+        admin.from("wifi_paid_plans").select("branch_id, is_active").in("branch_id", branchIds),
+        admin
+          .from("wifi_paid_passes")
+          .select("id, branch_id, paid_at")
+          .in("branch_id", branchIds)
+          .eq("status", "paid"),
+      ]);
+      const firstError = configsError ?? plansError ?? passesError;
+      if (firstError) {
+        if (isMissingCaixaExtraTable(firstError)) {
+          return { role, rows: [], totals: ZERO_TOTALS, migrationRequired: true };
+        }
+        throw new Error("Não foi possível carregar a visão geral do Caixa Extra.");
+      }
+
+      const paidPassIds = ((passes as { id: string }[] | null) ?? []).map((pass) => pass.id);
+      let charges: { pass_id: string; amount_cents: number; paid_at: string | null }[] | null = [];
+      if (paidPassIds.length > 0) {
+        const { data: chargesData, error: chargesError } = await admin
+          .from("wifi_paid_charges")
+          .select("pass_id, amount_cents, paid_at")
+          .in("pass_id", paidPassIds);
+        if (chargesError) {
+          if (isMissingCaixaExtraTable(chargesError)) {
+            return { role, rows: [], totals: ZERO_TOTALS, migrationRequired: true };
+          }
+          throw new Error("Não foi possível carregar a visão geral do Caixa Extra.");
+        }
+        charges = chargesData as typeof charges;
+      }
+
+      const { rows, totals } = summarizeCaixaExtraOverview({
+        units,
+        configs: (
+          (configs as { branch_id: string; psp_provider: string; status: string }[] | null) ?? []
+        ).map((config) => ({
+          branchId: config.branch_id,
+          pspProvider: config.psp_provider,
+          status: config.status,
+        })),
+        plans: ((plans as { branch_id: string; is_active: boolean }[] | null) ?? []).map(
+          (plan) => ({ branchId: plan.branch_id, isActive: plan.is_active }),
+        ),
+        paidPasses: (
+          (passes as { id: string; branch_id: string; paid_at: string | null }[] | null) ?? []
+        ).map((pass) => ({ id: pass.id, branchId: pass.branch_id, paidAt: pass.paid_at })),
+        charges: (
+          (charges as { pass_id: string; amount_cents: number; paid_at: string | null }[] | null) ??
+          []
+        ).map((charge) => ({
+          passId: charge.pass_id,
+          amountCents: charge.amount_cents,
+          paidAt: charge.paid_at,
+        })),
+      });
+      return { role, rows, totals, migrationRequired: false };
+    } catch (error) {
+      if (isMissingCaixaExtraTable(error)) {
+        return { role, rows: [], totals: ZERO_TOTALS, migrationRequired: true };
+      }
+      throw error;
+    }
   });

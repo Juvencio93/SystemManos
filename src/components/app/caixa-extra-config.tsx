@@ -133,10 +133,13 @@ export function CaixaExtraConfig({
   kind,
   targetId,
   unitName,
+  defaultOpen = false,
 }: {
   kind: "company" | "branch";
   targetId: string;
   unitName: string;
+  /** Na rota própria (/caixa-extra) a seção é a principal e nasce aberta. */
+  defaultOpen?: boolean;
 }) {
   const queryClient = useQueryClient();
   const fetchConfig = useServerFn(getBranchPixConfig);
@@ -146,7 +149,7 @@ export function CaixaExtraConfig({
   const updatePlan = useServerFn(updatePaidPlan);
   const togglePlan = useServerFn(setPaidPlanActive);
 
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(defaultOpen);
   const [provider, setProvider] = useState<"asaas" | "mercadopago">("asaas");
   const [accessToken, setAccessToken] = useState("");
   const [pixKey, setPixKey] = useState("");

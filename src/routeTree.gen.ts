@@ -18,6 +18,7 @@ import { Route as PoliticaDePrivacidadeRouteImport } from './routes/politica-de-
 import { Route as ReembolsoRouteImport } from './routes/reembolso'
 import { Route as TermosDeUsoRouteImport } from './routes/termos-de-uso'
 import { Route as AuthenticatedAssinaturaRouteImport } from './routes/_authenticated/assinatura'
+import { Route as AuthenticatedCaixaExtraRouteImport } from './routes/_authenticated/caixa-extra'
 import { Route as AuthenticatedCampanhasRouteImport } from './routes/_authenticated/campanhas'
 import { Route as AuthenticatedConfiguracoesRouteImport } from './routes/_authenticated/configuracoes'
 import { Route as AuthenticatedCreditosRouteImport } from './routes/_authenticated/creditos'
@@ -117,6 +118,11 @@ const TermosDeUsoRoute = TermosDeUsoRouteImport.update({
 const AuthenticatedAssinaturaRoute = AuthenticatedAssinaturaRouteImport.update({
   id: '/assinatura',
   path: '/assinatura',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedCaixaExtraRoute = AuthenticatedCaixaExtraRouteImport.update({
+  id: '/caixa-extra',
+  path: '/caixa-extra',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedCampanhasRoute = AuthenticatedCampanhasRouteImport.update({
@@ -442,6 +448,7 @@ export interface FileRoutesByFullPath {
   '/termos-de-uso': typeof TermosDeUsoRoute
   '/financeiro': typeof AuthenticatedFinanceiroRouteRouteWithChildren
   '/assinatura': typeof AuthenticatedAssinaturaRoute
+  '/caixa-extra': typeof AuthenticatedCaixaExtraRoute
   '/campanhas': typeof AuthenticatedCampanhasRoute
   '/configuracoes': typeof AuthenticatedConfiguracoesRoute
   '/creditos': typeof AuthenticatedCreditosRoute
@@ -507,6 +514,7 @@ export interface FileRoutesByTo {
   '/reembolso': typeof ReembolsoRoute
   '/termos-de-uso': typeof TermosDeUsoRoute
   '/assinatura': typeof AuthenticatedAssinaturaRoute
+  '/caixa-extra': typeof AuthenticatedCaixaExtraRoute
   '/campanhas': typeof AuthenticatedCampanhasRoute
   '/configuracoes': typeof AuthenticatedConfiguracoesRoute
   '/creditos': typeof AuthenticatedCreditosRoute
@@ -575,6 +583,7 @@ export interface FileRoutesById {
   '/termos-de-uso': typeof TermosDeUsoRoute
   '/_authenticated/financeiro': typeof AuthenticatedFinanceiroRouteRouteWithChildren
   '/_authenticated/assinatura': typeof AuthenticatedAssinaturaRoute
+  '/_authenticated/caixa-extra': typeof AuthenticatedCaixaExtraRoute
   '/_authenticated/campanhas': typeof AuthenticatedCampanhasRoute
   '/_authenticated/configuracoes': typeof AuthenticatedConfiguracoesRoute
   '/_authenticated/creditos': typeof AuthenticatedCreditosRoute
@@ -643,6 +652,7 @@ export interface FileRouteTypes {
     | '/termos-de-uso'
     | '/financeiro'
     | '/assinatura'
+    | '/caixa-extra'
     | '/campanhas'
     | '/configuracoes'
     | '/creditos'
@@ -708,6 +718,7 @@ export interface FileRouteTypes {
     | '/reembolso'
     | '/termos-de-uso'
     | '/assinatura'
+    | '/caixa-extra'
     | '/campanhas'
     | '/configuracoes'
     | '/creditos'
@@ -775,6 +786,7 @@ export interface FileRouteTypes {
     | '/termos-de-uso'
     | '/_authenticated/financeiro'
     | '/_authenticated/assinatura'
+    | '/_authenticated/caixa-extra'
     | '/_authenticated/campanhas'
     | '/_authenticated/configuracoes'
     | '/_authenticated/creditos'
@@ -933,6 +945,13 @@ declare module '@tanstack/react-router' {
       path: '/assinatura'
       fullPath: '/assinatura'
       preLoaderRoute: typeof AuthenticatedAssinaturaRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/caixa-extra': {
+      id: '/_authenticated/caixa-extra'
+      path: '/caixa-extra'
+      fullPath: '/caixa-extra'
+      preLoaderRoute: typeof AuthenticatedCaixaExtraRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/campanhas': {
@@ -1359,6 +1378,7 @@ const AuthenticatedFinanceiroRouteRouteWithChildren =
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedFinanceiroRouteRoute: typeof AuthenticatedFinanceiroRouteRouteWithChildren
   AuthenticatedAssinaturaRoute: typeof AuthenticatedAssinaturaRoute
+  AuthenticatedCaixaExtraRoute: typeof AuthenticatedCaixaExtraRoute
   AuthenticatedCampanhasRoute: typeof AuthenticatedCampanhasRoute
   AuthenticatedConfiguracoesRoute: typeof AuthenticatedConfiguracoesRoute
   AuthenticatedCreditosRoute: typeof AuthenticatedCreditosRoute
@@ -1387,6 +1407,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedFinanceiroRouteRoute:
     AuthenticatedFinanceiroRouteRouteWithChildren,
   AuthenticatedAssinaturaRoute: AuthenticatedAssinaturaRoute,
+  AuthenticatedCaixaExtraRoute: AuthenticatedCaixaExtraRoute,
   AuthenticatedCampanhasRoute: AuthenticatedCampanhasRoute,
   AuthenticatedConfiguracoesRoute: AuthenticatedConfiguracoesRoute,
   AuthenticatedCreditosRoute: AuthenticatedCreditosRoute,
