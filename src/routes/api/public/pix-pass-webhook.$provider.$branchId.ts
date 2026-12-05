@@ -1,0 +1,169 @@
+import { createFileRoute } from "@tanstack/react-router";
+
+import { storedSecretMatches } from "@/lib/crypto.server";
+import {
+  findBranchPixConfig,
+  findPixPassByPspPaymentId,
+  findPixPassByTxid,
+  logPixWebhookEvent,
+  updatePixWebhookEventResult,
+  verifyAndRefundPixPass,
+  verifyAndSettlePixPass,
+} from "@/lib/pix-pass.server";
+import { getPixPspAdapter, isPixPspProvider } from "@/lib/pix-psp";
+
+function textResponse(message: string, status: number) {
+  return new Response(message, {
+    status,
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
+}
+
+/**
+ * POST /api/public/pix-pass-webhook/:provider/:branchId — webhook do PSP
+ * do Caixa Extra (ARQUITETURA.md §5.2, um endpoint por PSP).
+ *
+ * O webhook é SÓ GATILHO (trava 2): nenhuma baixa acontece a partir do
+ * payload. Ao receber o evento, o servidor consulta a API oficial do PSP
+ * com o token daquela filial e só dá baixa se a API confirmar status +
+ * valor exato + txid — com o claim atômico de 8 s antes da chamada.
+ * Um webhook forjado não libera nada sozinho.
+ *
+ * - Asaas: valida o header `asaas-access-token` contra o token cifrado
+ *   (padrão de `asaas-webhook-v2.ts`). Sem token válido → 401.
+ * - Mercado Pago: o segredo de assinatura (`x-signature`) é gerado no
+ *   painel do MP e não fica guardado no ManosTech — o evento é tratado
+ *   como gatilho não-confiável e a confirmação é 100% pela API
+ *   (`GET /v1/payments/{id}`). A assinatura sozinha nunca bastaria (§8.2).
+ * - EFI Bank: chega na Entrega 2 — 400 até lá.
+ *
+ * Todo evento é registrado em `wifi_pix_webhook_events` ANTES de
+ * processar; retentativa do PSP vira `duplicate`, nunca segunda baixa.
+ * Responde 200 rápido; erro de PSP vira `ignored`/`error` no log e o
+ * polling cobre a venda.
+ */
+export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$branchId")({
+  server: {
+    handlers: {
+      POST: async ({ request, params }) => {
+        try {
+          const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+          const admin = supabaseAdmin as any;
+
+          const provider = params.provider;
+          const branchId = params.branchId;
+          if (
+            !isPixPspProvider(provider) ||
+            provider === "efi" ||
+            !/^[0-9a-fA-F-]{36}$/.test(branchId ?? "")
+          ) {
+            return textResponse("Provedor ou filial inválidos.", 400);
+          }
+
+          const config = await findBranchPixConfig(admin, branchId);
+          if (!config) {
+            return textResponse("Configuração de recebimento não encontrada.", 404);
+          }
+
+          let rawBody: unknown;
+          try {
+            rawBody = await request.json();
+          } catch {
+            return textResponse("Payload inválido.", 400);
+          }
+
+          // Asaas: valida o token do webhook ANTES de normalizar.
+          let signatureValid: boolean | null = null;
+          if (provider === "asaas") {
+            const headerToken = request.headers.get("asaas-access-token");
+            signatureValid = storedSecretMatches(config.webhook_token_encrypted, headerToken);
+            if (!signatureValid) {
+              await logPixWebhookEvent(admin, {
+                provider,
+                branchId,
+                eventType: "unauthorized",
+                pspPaymentId: null,
+                txid: null,
+                payload: rawBody,
+                signatureValid: false,
+              });
+              return textResponse("Token inválido.", 401);
+            }
+          } else {
+            // Mercado Pago: sem segredo de assinatura guardado, o evento é
+            // gatilho não-confiável — a prova é a API (trava 2).
+            signatureValid = false;
+          }
+
+          const adapter = getPixPspAdapter(provider);
+          const event = adapter.normalizeWebhookEvent(rawBody, request.headers);
+          if (!event) {
+            const eventId = await logPixWebhookEvent(admin, {
+              provider,
+              branchId,
+              eventType: "unparseable",
+              pspPaymentId: null,
+              txid: null,
+              payload: rawBody,
+              signatureValid,
+            });
+            await updatePixWebhookEventResult(admin, eventId, "ignored");
+            return textResponse("Evento ignorado.", 200);
+          }
+
+          // Log ANTES de processar (retentativa vira `duplicate`).
+          const eventId = await logPixWebhookEvent(admin, {
+            provider,
+            branchId,
+            eventType: event.rawEventType,
+            pspPaymentId: event.pspPaymentId,
+            txid: event.txid,
+            payload: rawBody,
+            signatureValid,
+          });
+
+          const pass =
+            (await findPixPassByPspPaymentId(admin, provider, event.pspPaymentId)) ??
+            (event.txid ? await findPixPassByTxid(admin, event.txid) : null);
+          if (!pass) {
+            await updatePixWebhookEventResult(admin, eventId, "ignored");
+            return textResponse("Pagamento não localizado.", 200);
+          }
+
+          let result: "applied" | "duplicate" | "ignored" | "error" = "ignored";
+          if (event.status === "refunded") {
+            const refunded = await verifyAndRefundPixPass(admin, pass);
+            result =
+              refunded.outcome === "refunded"
+                ? "applied"
+                : refunded.outcome === "duplicate"
+                  ? "duplicate"
+                  : refunded.outcome === "not_verified" &&
+                      (refunded.reason === "psp_unavailable" ||
+                        refunded.reason === "config_unavailable")
+                    ? "error"
+                    : "ignored";
+          } else {
+            const settled = await verifyAndSettlePixPass(admin, pass);
+            result =
+              settled.outcome === "applied" || settled.outcome === "refunded"
+                ? "applied"
+                : settled.outcome === "duplicate"
+                  ? "duplicate"
+                  : settled.outcome === "not_verified" &&
+                      (settled.reason === "psp_unavailable" ||
+                        settled.reason === "config_unavailable")
+                    ? "error"
+                    : "ignored";
+          }
+
+          await updatePixWebhookEventResult(admin, eventId, result);
+          return textResponse("OK", 200);
+        } catch (error) {
+          console.error("[pix-pass-webhook] critical error:", error);
+          return textResponse("Erro interno de processamento.", 500);
+        }
+      },
+    },
+  },
+});

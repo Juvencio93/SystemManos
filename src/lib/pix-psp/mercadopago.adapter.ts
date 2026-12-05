@@ -27,6 +27,7 @@ import type {
   NormalizedPixEvent,
   PixCharge,
   PixChargeInput,
+  PixPaymentCheck,
   PixPaymentStatus,
   PixPspAdapter,
 } from "./types";
@@ -69,8 +70,7 @@ async function fetchMercadoPago({
   if (!response.ok) {
     // Mensagem crua da API fica só no erro interno (log do servidor).
     // Quem chama converte para mensagem leiga antes de responder.
-    const message =
-      payload?.message || `Mercado Pago retornou erro ${response.status}.`;
+    const message = payload?.message || `Mercado Pago retornou erro ${response.status}.`;
     throw new MercadoPagoApiError(response.status, String(message));
   }
 
@@ -112,15 +112,10 @@ function isValidMercadoPagoSignature(input: {
   const v1 = fields["v1"];
   if (!ts || !v1 || !requestId) return false;
   const canonical = `id:${input.dataId};request-id:${requestId};ts:${ts};`;
-  const expected = createHmac("sha256", input.secret)
-    .update(canonical)
-    .digest("hex");
+  const expected = createHmac("sha256", input.secret).update(canonical).digest("hex");
   if (expected.length !== v1.length) return false;
   try {
-    return timingSafeEqual(
-      Buffer.from(expected, "utf8"),
-      Buffer.from(v1, "utf8"),
-    );
+    return timingSafeEqual(Buffer.from(expected, "utf8"), Buffer.from(v1, "utf8"));
   } catch {
     return false;
   }
@@ -140,19 +135,14 @@ export class MercadoPagoPixPspAdapter implements PixPspAdapter {
       });
       return { ok: true };
     } catch (error) {
-      if (
-        error instanceof MercadoPagoApiError &&
-        (error.status === 401 || error.status === 403)
-      ) {
+      if (error instanceof MercadoPagoApiError && (error.status === 401 || error.status === 403)) {
         return { ok: false, error: PIX_PSP_LEIGO_ERRORS.invalidToken };
       }
       return { ok: false, error: PIX_PSP_LEIGO_ERRORS.validationUnavailable };
     }
   }
 
-  async createPixCharge(
-    input: PixChargeInput & { accessToken: string },
-  ): Promise<PixCharge> {
+  async createPixCharge(input: PixChargeInput & { accessToken: string }): Promise<PixCharge> {
     try {
       const payment = await fetchMercadoPago({
         accessToken: input.accessToken,
@@ -168,16 +158,10 @@ export class MercadoPagoPixPspAdapter implements PixPspAdapter {
         },
       });
 
-      const transactionData =
-        payment?.point_of_interaction?.transaction_data;
-      const qrCode =
-        typeof transactionData?.qr_code === "string"
-          ? transactionData.qr_code
-          : null;
+      const transactionData = payment?.point_of_interaction?.transaction_data;
+      const qrCode = typeof transactionData?.qr_code === "string" ? transactionData.qr_code : null;
       const qrCodeBase64 =
-        typeof transactionData?.qr_code_base64 === "string"
-          ? transactionData.qr_code_base64
-          : null;
+        typeof transactionData?.qr_code_base64 === "string" ? transactionData.qr_code_base64 : null;
       if (payment?.id === undefined || payment?.id === null || !qrCode) {
         throw new Error(PIX_PSP_LEIGO_ERRORS.chargeFailed);
       }
@@ -194,16 +178,10 @@ export class MercadoPagoPixPspAdapter implements PixPspAdapter {
         expiresAt: input.expiresAt,
       };
     } catch (error) {
-      if (
-        error instanceof MercadoPagoApiError &&
-        (error.status === 401 || error.status === 403)
-      ) {
+      if (error instanceof MercadoPagoApiError && (error.status === 401 || error.status === 403)) {
         throw new Error(PIX_PSP_LEIGO_ERRORS.invalidTokenForCharge);
       }
-      if (
-        error instanceof Error &&
-        error.message === PIX_PSP_LEIGO_ERRORS.chargeFailed
-      ) {
+      if (error instanceof Error && error.message === PIX_PSP_LEIGO_ERRORS.chargeFailed) {
         throw error;
       }
       throw new Error(PIX_PSP_LEIGO_ERRORS.chargeFailed);
@@ -214,12 +192,26 @@ export class MercadoPagoPixPspAdapter implements PixPspAdapter {
     accessToken: string;
     pspPaymentId: string;
   }): Promise<PixPaymentStatus> {
+    const check = await this.verifyPayment(input);
+    return check.status;
+  }
+
+  async verifyPayment(input: {
+    accessToken: string;
+    pspPaymentId: string;
+  }): Promise<PixPaymentCheck> {
     try {
       const payment = await fetchMercadoPago({
         accessToken: input.accessToken,
         endpoint: `/v1/payments/${encodeURIComponent(input.pspPaymentId)}`,
       });
-      return mapMercadoPagoPaymentStatus(payment?.status);
+      const amount =
+        typeof payment?.transaction_amount === "number" ? payment.transaction_amount : null;
+      return {
+        status: mapMercadoPagoPaymentStatus(payment?.status),
+        amountCents: amount === null ? null : Math.round(amount * 100),
+        txid: typeof payment?.external_reference === "string" ? payment.external_reference : null,
+      };
     } catch {
       throw new Error(PIX_PSP_LEIGO_ERRORS.statusFailed);
     }
@@ -250,8 +242,7 @@ export class MercadoPagoPixPspAdapter implements PixPspAdapter {
           body: JSON.stringify({ notification_url: input.webhookUrl }),
         },
       });
-      const webhookId =
-        typeof application?.id === "string" ? application.id : null;
+      const webhookId = typeof application?.id === "string" ? application.id : null;
       if (!webhookId) return manual;
       return { webhookId };
     } catch {
@@ -274,9 +265,7 @@ export class MercadoPagoPixPspAdapter implements PixPspAdapter {
     };
     const dataId = body.data?.id;
     const pspPaymentId =
-      typeof dataId === "string" || typeof dataId === "number"
-        ? String(dataId)
-        : null;
+      typeof dataId === "string" || typeof dataId === "number" ? String(dataId) : null;
     if (!pspPaymentId) return null;
 
     if (webhookSecret) {
