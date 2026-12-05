@@ -21,9 +21,11 @@
  * chegam na migration da PR 1 (outra frente); por isso os acessos usam
  * `(supabaseAdmin as any).from(...)` e tipos locais abaixo.
  *
- * O módulo `@/lib/pix-psp` (adaptadores Asaas/Mercado Pago) é a outra
+ * O módulo `@/lib/pix-psp` (adaptadores Asaas/Mercado Pago/EFI) é a outra
  * frente da PR 1: daqui só se usam `getPixPspAdapter`, `pixWebhookUrl`,
- * `validateCredentials` e `ensureWebhook`.
+ * `validateCredentials` e `ensureWebhook`. A EFI (Entrega 2) usa
+ * `parseEfiCertificate` + `pixPassWebhookUrl` e guarda client_id/secret
+ * e certificado cifrados (`enc:v1:`) — nunca token estático.
  */
 import { createServerFn } from "@tanstack/react-start";
 import { randomBytes } from "node:crypto";
@@ -37,7 +39,14 @@ import {
 } from "@/lib/caixa-extra-overview";
 import { decryptSecret, encryptSecret, maskStoredSecret } from "@/lib/crypto.server";
 import { getBranchDisplayName, getCompanyDisplayName } from "@/lib/name-utils";
-import { getPixPspAdapter, pixWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
+import {
+  getPixPspAdapter,
+  parseEfiCertificate,
+  pixPassWebhookUrl,
+  pixWebhookUrl,
+  type EfiCredentials,
+  type PixPspProvider,
+} from "@/lib/pix-psp";
 
 const targetSchema = z.object({
   kind: z.enum(["company", "branch"]),
@@ -51,10 +60,7 @@ const targetSchema = z.object({
  * comum com SOMENTE a mensagem da primeira issue, nunca o JSON, nunca
  * `origin`/`code`/`path`/`minimum`.
  */
-export function parseOrFriendlyError<T extends z.ZodTypeAny>(
-  schema: T,
-  data: unknown,
-): z.infer<T> {
+export function parseOrFriendlyError<T extends z.ZodTypeAny>(schema: T, data: unknown): z.infer<T> {
   const result = schema.safeParse(data);
   if (result.success) return result.data;
   const firstMessage = result.error.issues[0]?.message?.trim();
@@ -253,6 +259,11 @@ export type BranchPixConfigPublic = {
   hasAccessToken: boolean;
   maskedAccessToken: string | null;
   manualWebhookUrl?: string | null;
+  /** EFI Bank: certificado enviado (nunca exibido) e sua validade. */
+  hasEfiCertificate: boolean;
+  certificateExpiresAt: string | null;
+  efiSandbox: boolean;
+  maskedEfiClientId: string | null;
 };
 
 export type PaidPlanPublic = {
@@ -287,6 +298,13 @@ export type BranchPixConfigRow = {
   timezone: string | null;
   grace_circuit_breaker_per_hour: number | null;
   grace_backoff_threshold: number | null;
+  /** EFI Bank (Entrega 2): segredos cifrados com `enc:v1:`. */
+  efi_client_id_encrypted: string | null;
+  efi_client_secret_encrypted: string | null;
+  certificate_encrypted: string | null;
+  certificate_password_encrypted: string | null;
+  certificate_expires_at: string | null;
+  efi_sandbox: boolean | null;
 };
 
 export type PaidPlanRow = {
@@ -302,7 +320,7 @@ export type PaidPlanRow = {
 };
 
 const PIX_CONFIG_COLUMNS =
-  "id, company_id, branch_id, psp_provider, access_token_encrypted, pix_key, pix_key_type, pix_key_holder, webhook_id, webhook_url, status, last_validated_at, last_error, manual_override, auto_schedule, timezone, grace_circuit_breaker_per_hour, grace_backoff_threshold";
+  "id, company_id, branch_id, psp_provider, access_token_encrypted, pix_key, pix_key_type, pix_key_holder, webhook_id, webhook_url, status, last_validated_at, last_error, manual_override, auto_schedule, timezone, grace_circuit_breaker_per_hour, grace_backoff_threshold, efi_client_id_encrypted, efi_client_secret_encrypted, certificate_encrypted, certificate_password_encrypted, certificate_expires_at, efi_sandbox";
 
 const PLAN_COLUMNS =
   "id, company_id, branch_id, name, duration_minutes, amount_cents, download_kbps, upload_kbps, is_active";
@@ -315,9 +333,12 @@ function toPublicConfig(
   const provider: PixPspProvider =
     row.psp_provider === "mercadopago" || row.psp_provider === "efi" ? row.psp_provider : "asaas";
   const webhookUrl = row.webhook_url ?? "";
-  // Mercado Pago com cadastro manual pendente: a UI precisa da URL para colar.
+  // Mercado Pago / EFI com cadastro manual pendente: a UI precisa da URL
+  // para colar.
   const pendingManualUrl =
-    provider === "mercadopago" && row.status === "pending" && !row.webhook_id
+    (provider === "mercadopago" || provider === "efi") &&
+    row.status === "pending" &&
+    !row.webhook_id
       ? webhookUrl || null
       : null;
   const autoSchedule =
@@ -347,6 +368,10 @@ function toPublicConfig(
     hasAccessToken: Boolean(row.access_token_encrypted),
     maskedAccessToken: maskStoredSecret(row.access_token_encrypted),
     manualWebhookUrl: manualWebhookUrl ?? pendingManualUrl,
+    hasEfiCertificate: Boolean(row.certificate_encrypted),
+    certificateExpiresAt: row.certificate_expires_at,
+    efiSandbox: row.efi_sandbox === true,
+    maskedEfiClientId: maskStoredSecret(row.efi_client_id_encrypted),
   };
 }
 
@@ -381,7 +406,7 @@ const autoScheduleSchema = z.object({
 });
 
 export const savePixConfigSchema = targetSchema.extend({
-  provider: z.enum(["asaas", "mercadopago"]),
+  provider: z.enum(["asaas", "mercadopago", "efi"]),
   pixKey: z.string().trim().min(1, "Informe a chave Pix.").max(120),
   pixKeyType: z.enum(["cpf", "cnpj", "email", "phone", "random"]),
   pixKeyHolder: z
@@ -402,6 +427,33 @@ export const savePixConfigSchema = targetSchema.extend({
       (value) => value === null || value.length >= 10,
       "O token de acesso parece incompleto.",
     ),
+  // EFI Bank (só quando provider === "efi"; vazio = preservar o salvo).
+  // O certificado é o .p12 em base64 ou o PEM (certificado + chave) em
+  // texto; o limite cobre um .p12 típico (~4 KB em base64) com folga.
+  efiClientId: z
+    .string()
+    .trim()
+    .max(200)
+    .optional()
+    .transform((value) => value || null),
+  efiClientSecret: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .transform((value) => value || null),
+  efiCertificate: z
+    .string()
+    .trim()
+    .max(100_000)
+    .optional()
+    .transform((value) => value || null),
+  efiCertificatePassword: z
+    .string()
+    .max(200)
+    .optional()
+    .transform((value) => value || null),
+  efiSandbox: z.boolean().optional().default(false),
   manualOverride: z.boolean(),
   autoSchedule: autoScheduleSchema.optional(),
   timezone: z.string().trim().min(1).max(80).default("America/Sao_Paulo"),
@@ -590,17 +642,68 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
 
     const existing = await findPixConfig(admin, scope);
 
-    // Token novo vazio/ausente + config existente = preservar o cifrado.
-    let effectiveToken: string | null = data.accessToken;
-    if (!effectiveToken && existing?.access_token_encrypted) {
-      try {
-        effectiveToken = decryptSecret(existing.access_token_encrypted) as string | null;
-      } catch {
-        throw new Error("Não foi possível ler o token salvo. Informe o token atual novamente.");
+    // EFI Bank: sem token estático — o adapter obtém o OAuth2 a cada
+    // operação com o certificado + client_id/secret da filial. Campo novo
+    // vazio/ausente + config existente = preservar o cifrado (nunca
+    // apagar). Certificado NOVO sem senha digitada usa só a senha
+    // digitada — a senha guardada vale para o certificado guardado.
+    let effectiveToken: string | null = null;
+    let efiCredentials: EfiCredentials | null = null;
+    let certificateExpiresAt: string | null = null;
+    if (data.provider === "efi") {
+      const readStoredEfiSecret = (stored: string | null | undefined): string | null => {
+        if (!stored) return null;
+        try {
+          return decryptSecret(stored) as string | null;
+        } catch {
+          throw new Error("Não foi possível ler os dados EFI salvos. Informe-os novamente.");
+        }
+      };
+      const clientId = data.efiClientId ?? readStoredEfiSecret(existing?.efi_client_id_encrypted);
+      const clientSecret =
+        data.efiClientSecret ?? readStoredEfiSecret(existing?.efi_client_secret_encrypted);
+      const certificate =
+        data.efiCertificate ?? readStoredEfiSecret(existing?.certificate_encrypted);
+      const certificatePassword = data.efiCertificate
+        ? data.efiCertificatePassword
+        : (data.efiCertificatePassword ??
+          readStoredEfiSecret(existing?.certificate_password_encrypted));
+      if (!clientId || !clientSecret || !certificate) {
+        throw new Error("Informe o client_id, o client_secret e o certificado da EFI.");
       }
-    }
-    if (!effectiveToken) {
-      throw new Error("Informe o token de acesso do PSP.");
+      efiCredentials = {
+        clientId,
+        clientSecret,
+        certificate,
+        certificatePassword,
+        sandbox: data.efiSandbox,
+      };
+      // Validade do certificado (senha errada/vencido/ilegível já falha
+      // aqui com mensagem leiga, antes de chamar a EFI).
+      try {
+        const info = parseEfiCertificate(certificate, certificatePassword);
+        certificateExpiresAt = info.expiresAt.toISOString();
+      } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Não consegui ler o certificado EFI. Confira o arquivo e tente de novo.";
+        await markPixConfigError(admin, existing, message).catch(() => undefined);
+        throw new Error(message);
+      }
+    } else {
+      // Token novo vazio/ausente + config existente = preservar o cifrado.
+      effectiveToken = data.accessToken;
+      if (!effectiveToken && existing?.access_token_encrypted) {
+        try {
+          effectiveToken = decryptSecret(existing.access_token_encrypted) as string | null;
+        } catch {
+          throw new Error("Não foi possível ler o token salvo. Informe o token atual novamente.");
+        }
+      }
+      if (!effectiveToken) {
+        throw new Error("Informe o token de acesso do PSP.");
+      }
     }
 
     // Validação ativa OBRIGATÓRIA (§8.5, timeout 15 s). Falha em qualquer
@@ -609,7 +712,11 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     let validation: { ok: true } | { ok: false; error: string };
     try {
       validation = await withTimeout(
-        adapter.validateCredentials({ accessToken: effectiveToken, pixKey: data.pixKey }),
+        adapter.validateCredentials({
+          accessToken: effectiveToken ?? "",
+          pixKey: data.pixKey,
+          ...(efiCredentials ? { efiCredentials } : {}),
+        }),
         15_000,
         "Não consegui validar agora — tente de novo em instantes.",
       );
@@ -631,9 +738,15 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
 
     // Webhook: token novo a cada salvamento (32 bytes hex). A URL pública é
     // a do helper do pix-psp (mesmo padrão de resolveSiteUrl, com fallback
-    // para o domínio de produção).
+    // para o domínio de produção). A EFI precisa da URL real da rota, com
+    // a filial e `?hmac=<token>&ignorar=` (documentação oficial da Efí:
+    // o `hmac` é validado na rota e o `ignorar=` impede a Efí de
+    // acrescentar `/pix` ao final da URL).
     const webhookToken = randomBytes(32).toString("hex");
-    const webhookUrl = pixWebhookUrl(data.provider);
+    const webhookUrl =
+      data.provider === "efi"
+        ? `${pixPassWebhookUrl("efi", scope.branchId as string)}?hmac=${webhookToken}&ignorar=`
+        : pixWebhookUrl(data.provider);
 
     let webhookId: string | null = existing?.webhook_id ?? null;
     let manualWebhookUrl: string | null = null;
@@ -641,23 +754,24 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     try {
       const result = await withTimeout(
         adapter.ensureWebhook({
-          accessToken: effectiveToken,
+          accessToken: effectiveToken ?? "",
           webhookUrl,
           webhookToken,
           existingWebhookId: existing?.webhook_id ?? null,
+          ...(efiCredentials ? { efiCredentials, pixKey: data.pixKey } : {}),
         }),
         15_000,
         "Não consegui cadastrar o aviso automático de pagamento. Tente de novo.",
       );
       webhookId = result?.webhookId ?? null;
       if (result?.manualUrl) {
-        // Mercado Pago sem cadastro via API: a venda por polling continua
-        // funcionando; a UI exibe a URL para colar no painel do MP.
+        // Mercado Pago / EFI sem cadastro via API: a venda por polling
+        // continua funcionando; a UI exibe a URL para colar no painel.
         manualWebhookUrl = result.manualUrl;
         status = "pending";
       }
     } catch (error) {
-      if (data.provider === "mercadopago") {
+      if (data.provider === "mercadopago" || data.provider === "efi") {
         webhookId = null;
         manualWebhookUrl = webhookUrl;
         status = "pending";
@@ -673,10 +787,22 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
 
     // Segredos cifrados em repouso; sem a chave, `encryptSecret` falha de
     // forma explícita em vez de gravar o segredo em claro.
-    let accessTokenEncrypted: string | null;
+    let accessTokenEncrypted: string | null = null;
     let webhookTokenEncrypted: string | null;
+    let efiClientIdEncrypted: string | null = null;
+    let efiClientSecretEncrypted: string | null = null;
+    let certificateEncrypted: string | null = null;
+    let certificatePasswordEncrypted: string | null = null;
     try {
-      accessTokenEncrypted = encryptSecret(effectiveToken) as string;
+      if (efiCredentials) {
+        efiClientIdEncrypted = encryptSecret(efiCredentials.clientId) as string;
+        efiClientSecretEncrypted = encryptSecret(efiCredentials.clientSecret) as string;
+        certificateEncrypted = encryptSecret(efiCredentials.certificate) as string;
+        certificatePasswordEncrypted = encryptSecret(efiCredentials.certificatePassword ?? "") as
+          string | null;
+      } else if (effectiveToken) {
+        accessTokenEncrypted = encryptSecret(effectiveToken) as string;
+      }
       webhookTokenEncrypted = encryptSecret(webhookToken) as string;
     } catch {
       throw new Error(
@@ -696,6 +822,14 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
       webhook_id: webhookId,
       webhook_url: webhookUrl,
       webhook_token_encrypted: webhookTokenEncrypted,
+      // EFI: trocar de provedor limpa os segredos EFI (nada de certificado
+      // órfão no banco); voltar para a EFI exige subir tudo de novo.
+      efi_client_id_encrypted: efiClientIdEncrypted,
+      efi_client_secret_encrypted: efiClientSecretEncrypted,
+      certificate_encrypted: certificateEncrypted,
+      certificate_password_encrypted: certificatePasswordEncrypted,
+      certificate_expires_at: certificateExpiresAt,
+      efi_sandbox: data.provider === "efi" ? data.efiSandbox : false,
       status,
       last_validated_at: now,
       last_error: null,
@@ -1139,8 +1273,8 @@ export const listCaixaExtraOverview = createServerFn({ method: "GET" })
       const { rows, totals } = summarizeCaixaExtraOverview({
         units,
         configs: (
-          (configs as { branch_id: string; psp_provider: string | null; status: string }[] | null) ??
-          []
+          (configs as
+            { branch_id: string; psp_provider: string | null; status: string }[] | null) ?? []
         ).map((config) => ({
           branchId: config.branch_id,
           pspProvider: config.psp_provider,

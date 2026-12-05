@@ -481,15 +481,15 @@ describe("getPixPspAdapter / PIX_PSP_OPTIONS", () => {
     expect(getPixPspAdapter("mercadopago").provider).toBe("mercadopago");
   });
 
-  it("efi lança erro: chega na Entrega 2", () => {
-    expect(() => getPixPspAdapter("efi")).toThrow("EFI Bank chega na Entrega 2 do Caixa Extra v1.");
+  it("efi devolve o adapter da EFI Bank", () => {
+    expect(getPixPspAdapter("efi").provider).toBe("efi");
   });
 
-  it("EFI aparece como indisponível nas opções do painel", () => {
+  it("EFI aparece como disponível nas opções do painel", () => {
     expect(PIX_PSP_OPTIONS).toEqual([
       { provider: "asaas", label: "Asaas (recomendado)", available: true },
       { provider: "mercadopago", label: "Mercado Pago", available: true },
-      { provider: "efi", label: "EFI Bank (em breve)", available: false },
+      { provider: "efi", label: "EFI Bank", available: true },
     ]);
   });
 });

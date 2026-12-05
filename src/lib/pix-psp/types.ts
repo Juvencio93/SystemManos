@@ -14,6 +14,25 @@ export type PixPspProvider = "asaas" | "mercadopago" | "efi";
 
 export type PixPaymentStatus = "pending" | "paid" | "expired" | "refunded";
 
+/**
+ * Credenciais EFI Bank (ARQUITETURA.md §7.4): OAuth2 + mTLS.
+ * O token OAuth2 dura 1 h e é obtido a cada operação pelo adapter — por
+ * isso o motor nunca guarda token EFI: o que fica cifrado no banco é o
+ * `client_id`/`client_secret` + o certificado. `certificate` é o .p12 em
+ * base64 ou o PEM (certificado + chave no mesmo texto). A senha do
+ * certificado é opcional: o .p12 gerado na conta Efí normalmente não tem
+ * senha (vazia). `sandbox` escolhe a base de homologação
+ * (`pix-h.api.efipay.com.br`) em vez da produção
+ * (`pix.api.efipay.com.br`).
+ */
+export interface EfiCredentials {
+  clientId: string;
+  clientSecret: string;
+  certificate: string;
+  certificatePassword?: string | null;
+  sandbox: boolean;
+}
+
 export interface PixChargeInput {
   /** Valor em centavos (ex.: 1990 = R$ 19,90). */
   amountCents: number;
@@ -30,6 +49,11 @@ export interface PixChargeInput {
   companyDocument?: string;
   /** Nome fantasia/razão social da empresa — só o Asaas usa. */
   companyName?: string;
+  /**
+   * Chave PIX de destino da cobrança — só a EFI usa: o `PUT /v2/cob`
+   * exige a `chave` que vai receber o pagamento.
+   */
+  pixKey?: string;
 }
 
 export interface PixCharge {
@@ -63,15 +87,24 @@ export interface PixPspAdapter {
    * Validação ativa ao salvar (ARQUITETURA.md §8.5): autentica de verdade
    * no PSP com o token informado e confirma que é token de produção.
    * Nunca lança: devolve { ok: false, error } com mensagem leiga.
+   * `efiCredentials` é só da EFI (certificado + OAuth2); os outros
+   * adaptadores ignoram.
    */
   validateCredentials(input: {
     accessToken: string;
     pixKey?: string | null;
+    efiCredentials?: EfiCredentials;
   }): Promise<{ ok: true } | { ok: false; error: string }>;
   /** Cria a cobrança PIX dinâmica. Erros lançados são mensagens leigas. */
-  createPixCharge(input: PixChargeInput & { accessToken: string }): Promise<PixCharge>;
+  createPixCharge(
+    input: PixChargeInput & { accessToken: string; efiCredentials?: EfiCredentials },
+  ): Promise<PixCharge>;
   /** Consulta o estado de uma cobrança (fallback do polling). Erros lançados são mensagens leigas. */
-  getPaymentStatus(input: { accessToken: string; pspPaymentId: string }): Promise<PixPaymentStatus>;
+  getPaymentStatus(input: {
+    accessToken: string;
+    pspPaymentId: string;
+    efiCredentials?: EfiCredentials;
+  }): Promise<PixPaymentStatus>;
   /**
    * Confirmação na API oficial do PSP (trava 2, ARQUITETURA.md §8.2):
    * devolve status + valor exato + txid da cobrança, para o motor comparar
@@ -81,12 +114,17 @@ export interface PixPspAdapter {
    * na conta do estabelecimento daquela filial, então um pagamento de
    * outra conta não aparece aqui. Erros lançados são mensagens leigas.
    */
-  verifyPayment(input: { accessToken: string; pspPaymentId: string }): Promise<PixPaymentCheck>;
+  verifyPayment(input: {
+    accessToken: string;
+    pspPaymentId: string;
+    efiCredentials?: EfiCredentials;
+  }): Promise<PixPaymentCheck>;
   /**
    * Cadastra o webhook do ManosTech no PSP. Quando o PSP não permite o
    * cadastro via API, devolve { webhookId: null, manualUrl } para a UI
    * exibir a URL pronta para colar — o polling cobre a ausência do webhook.
    * `appId` é só do Mercado Pago (o cadastro via API exige o app).
+   * `pixKey` é só da EFI (`PUT /v2/webhook/{chave}`).
    */
   ensureWebhook(input: {
     accessToken: string;
@@ -94,6 +132,8 @@ export interface PixPspAdapter {
     webhookToken: string;
     existingWebhookId?: string | null;
     appId?: string | null;
+    efiCredentials?: EfiCredentials;
+    pixKey?: string | null;
   }): Promise<{ webhookId: string | null; manualUrl?: string }>;
   /**
    * Normaliza o evento de webhook para o formato interno. Sem o id do
@@ -115,7 +155,33 @@ export const PIX_PSP_LEIGO_ERRORS = {
   webhookFailed: "Não consegui cadastrar o aviso automático de pagamento. Tente de novo.",
   missingCompanyDocument:
     "Faltou o documento da empresa para gerar o PIX. Atualize o cadastro da empresa e tente de novo.",
+  efiMissingCredentials:
+    "Faltam os dados da EFI. Informe o client_id, o client_secret e o certificado.",
+  efiInvalidCredentials:
+    "Não consegui validar na EFI. Confira o client_id e o client_secret da aplicação e tente de novo.",
+  efiCertificateExpired:
+    "O certificado EFI está vencido. Gere um novo certificado na conta Efí e suba aqui.",
+  efiCertificatePassword:
+    "A senha do certificado EFI está incorreta. Confira a senha e tente de novo.",
+  efiCertificateUnreadable:
+    "Não consegui ler o certificado EFI. Confira se o arquivo é o .p12 (ou .pem) gerado na conta Efí.",
+  efiCertificateNoKey:
+    "O certificado EFI veio sem a chave privada. Suba o arquivo completo gerado na conta Efí.",
+  efiScopeSend:
+    "A aplicação Efí está com o 'Envio de PIX' ativado. Por segurança, o ManosTech não aceita essa permissão: desmarque 'Envio de PIX' na aplicação Efí e tente de novo.",
+  efiPixKeyNotFound:
+    "Não encontrei essa chave Pix na conta Efí. Confira a chave Pix e tente de novo.",
+  efiMissingPixKey: "Informe a chave Pix do estabelecimento para gerar o QR na EFI.",
 } as const;
+
+function pixSiteBaseUrl(): string {
+  const explicit = process.env["VITE_SITE_URL"]?.trim();
+  return explicit
+    ? explicit.replace(/\/+$/, "")
+    : process.env["VERCEL_URL"]?.trim()
+      ? `https://${process.env["VERCEL_URL"].trim()}`.replace(/\/+$/, "")
+      : "https://manostech-system.com.br";
+}
 
 /**
  * Monta a URL pública do webhook do Caixa Extra para o PSP:
@@ -123,14 +189,20 @@ export const PIX_PSP_LEIGO_ERRORS = {
  * Mesmo padrão de resolveSiteUrl (VITE_SITE_URL, senão VERCEL_URL);
  * sem nenhuma das duas, cai no domínio de produção.
  */
-export function pixWebhookUrl(provider: "asaas" | "mercadopago"): string {
-  const explicit = process.env["VITE_SITE_URL"]?.trim();
-  const base = explicit
-    ? explicit.replace(/\/+$/, "")
-    : process.env["VERCEL_URL"]?.trim()
-      ? `https://${process.env["VERCEL_URL"].trim()}`.replace(/\/+$/, "")
-      : "https://manostech-system.com.br";
-  return `${base}/api/public/pix-webhook/${provider}`;
+export function pixWebhookUrl(provider: "asaas" | "mercadopago" | "efi"): string {
+  return `${pixSiteBaseUrl()}/api/public/pix-webhook/${provider}`;
+}
+
+/**
+ * URL real da rota de webhook do Caixa Extra, com a filial:
+ * https://<site>/api/public/pix-pass-webhook/<provider>/<branchId>.
+ * A EFI exige a filial na URL (a rota não descobre a filial sozinha) e
+ * ainda recebe `?hmac=<token>&ignorar=`: o `hmac` é o token do webhook
+ * da filial (a rota valida) e o `ignorar=` impede a EFI de acrescentar
+ * `/pix` ao final da URL (documentação oficial da Efí).
+ */
+export function pixPassWebhookUrl(provider: PixPspProvider, branchId: string): string {
+  return `${pixSiteBaseUrl()}/api/public/pix-pass-webhook/${provider}/${branchId}`;
 }
 
 export function isPixPspProvider(value: unknown): value is PixPspProvider {

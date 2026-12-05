@@ -35,7 +35,11 @@ function textResponse(message: string, status: number) {
  *   painel do MP e não fica guardado no ManosTech — o evento é tratado
  *   como gatilho não-confiável e a confirmação é 100% pela API
  *   (`GET /v1/payments/{id}`). A assinatura sozinha nunca bastaria (§8.2).
- * - EFI Bank: chega na Entrega 2 — 400 até lá.
+ * - EFI Bank: a URL cadastrada leva `?hmac=<token>&ignorar=` (padrão da
+ *   documentação oficial da Efí; o `ignorar=` impede a Efí de acrescentar
+ *   `/pix` ao final da URL). O `hmac` é o token do webhook da filial e é
+ *   validado aqui contra o segredo cifrado — sem ele → 401. A confirmação
+ *   continua 100% pela API (`GET /v2/cob/{txid}`), trava 2.
  *
  * Todo evento é registrado em `wifi_pix_webhook_events` ANTES de
  * processar; retentativa do PSP vira `duplicate`, nunca segunda baixa.
@@ -52,11 +56,7 @@ export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$br
 
           const provider = params.provider;
           const branchId = params.branchId;
-          if (
-            !isPixPspProvider(provider) ||
-            provider === "efi" ||
-            !/^[0-9a-fA-F-]{36}$/.test(branchId ?? "")
-          ) {
+          if (!isPixPspProvider(provider) || !/^[0-9a-fA-F-]{36}$/.test(branchId ?? "")) {
             return textResponse("Provedor ou filial inválidos.", 400);
           }
 
@@ -77,6 +77,24 @@ export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$br
           if (provider === "asaas") {
             const headerToken = request.headers.get("asaas-access-token");
             signatureValid = storedSecretMatches(config.webhook_token_encrypted, headerToken);
+            if (!signatureValid) {
+              await logPixWebhookEvent(admin, {
+                provider,
+                branchId,
+                eventType: "unauthorized",
+                pspPaymentId: null,
+                txid: null,
+                payload: rawBody,
+                signatureValid: false,
+              });
+              return textResponse("Token inválido.", 401);
+            }
+          } else if (provider === "efi") {
+            // EFI: o `hmac` da URL é o token do webhook da filial
+            // (cadastrado como `?hmac=<token>&ignorar=`). Sem ele, ou com
+            // valor diferente do segredo cifrado, o evento não é da Efí.
+            const hmac = new URL(request.url).searchParams.get("hmac");
+            signatureValid = storedSecretMatches(config.webhook_token_encrypted, hmac);
             if (!signatureValid) {
               await logPixWebhookEvent(admin, {
                 provider,
