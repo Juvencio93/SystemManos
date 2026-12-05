@@ -57,19 +57,19 @@ export function PortalCouponBlock({ coupon }: { coupon: PortalCoupon }) {
       <p className="text-xs leading-relaxed text-[color:var(--portal-muted)]">
         Apresente este código no caixa na sua próxima visita.
       </p>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-col gap-2.5">
         <input
           ref={inputRef}
           readOnly
           value={coupon.code}
           aria-label="Código do cupom"
           onFocus={(event) => event.target.select()}
-          className="min-w-0 flex-1 rounded-xl border border-[color:var(--portal-border)] bg-[color:var(--portal-surface)] px-3 py-2.5 text-center text-base font-bold tracking-widest text-[color:var(--portal-text)] outline-none"
+          className="w-full rounded-xl border border-[color:var(--portal-border)] bg-[color:var(--portal-surface)] px-3 py-3.5 text-center text-2xl font-extrabold tracking-[0.2em] text-[color:var(--portal-text)] outline-none"
         />
         <button
           type="button"
           onClick={copyCode}
-          className="flex h-11 shrink-0 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground transition hover:opacity-90"
+          className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground transition hover:opacity-90"
         >
           {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
           {copied ? "Copiado!" : "Copiar código"}
