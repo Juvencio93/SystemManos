@@ -62,12 +62,19 @@ export function assignmentAllowsAccess(device: InventoryDevice, _now = Date.now(
     (device.status === "operational" || device.status === "verifying"));
 }
 
+/**
+ * RB sem filial vinculada (branch_id null, caso da empresa que cadastrou a
+ * matriz sem filial): o alvo "branch" só vale quando for a filial SEDE da
+ * empresa (hqBranchId, resolvido pelo chamador). Sem o parâmetro, o
+ * comportamento é o de sempre — grant "branch" para RB sem filial é negado.
+ */
 export function grantMatchesAssignment(device: InventoryDevice, grant: {
   device_id: string | null; assignment_version: number | null;
   company_id: string; portal_target_id: string; portal_target_kind: string;
-}, now = Date.now()) {
+}, now = Date.now(), hqBranchId?: string | null) {
   return assignmentAllowsAccess(device, now) && grant.device_id === device.id &&
     grant.assignment_version === device.assignment_version && grant.company_id === device.company_id &&
     (device.branch_id ? grant.portal_target_kind === "branch" && grant.portal_target_id === device.branch_id
-      : grant.portal_target_kind === "company" && grant.portal_target_id === device.company_id);
+      : (grant.portal_target_kind === "company" && grant.portal_target_id === device.company_id) ||
+        (hqBranchId != null && grant.portal_target_kind === "branch" && grant.portal_target_id === hqBranchId));
 }

@@ -20,6 +20,21 @@ describe("RB assignment isolation",()=>{
     expect(grantMatchesAssignment({...d,branch_id:"branch"},g)).toBe(false);
     expect(grantMatchesAssignment({...d,branch_id:"branch"},{...g,portal_target_kind:"branch",portal_target_id:"branch"})).toBe(true);
   });
+  it("accepts a branch grant for a branchless device only when it is the HQ branch",()=>{
+    const branchGrant={...g,portal_target_kind:"branch",portal_target_id:"hq"};
+    // Sem a sede resolvida, o comportamento é o de sempre: negado.
+    expect(grantMatchesAssignment(d,branchGrant)).toBe(false);
+    expect(grantMatchesAssignment(d,branchGrant,Date.now(),null)).toBe(false);
+    expect(grantMatchesAssignment(d,branchGrant,Date.now(),undefined)).toBe(false);
+    // A sede da empresa vale; qualquer outra filial, não.
+    expect(grantMatchesAssignment(d,branchGrant,Date.now(),"hq")).toBe(true);
+    expect(grantMatchesAssignment(d,branchGrant,Date.now(),"other-branch")).toBe(false);
+    // O grant de empresa segue aceito, com ou sem sede resolvida.
+    expect(grantMatchesAssignment(d,g,Date.now(),"hq")).toBe(true);
+    // Device COM filial não usa a sede: só a própria filial vale.
+    expect(grantMatchesAssignment({...d,branch_id:"branch"},branchGrant,Date.now(),"hq")).toBe(false);
+    expect(grantMatchesAssignment({...d,branch_id:"branch"},{...g,portal_target_kind:"branch",portal_target_id:"branch"},Date.now(),"hq")).toBe(true);
+  });
   it("allows the first check-in to verify the automatically applied assignment",()=>{
     expect(assignmentAllowsAccess({...d,status:"verifying"})).toBe(true);
     expect(assignmentAllowsAccess({...d,status:"verifying",assignment_applied_version:null})).toBe(false);
