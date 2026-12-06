@@ -2,7 +2,7 @@
  * Caixa Extra v1 — portal pago (PR 3).
  *
  * Fluxo (§4 da spec): planos ativos → aviso LGPD → QR PIX (10 min) →
- * "Copiar código PIX" (só o clique ativa a cortesia de 5 min, com login
+ * "Copiar código PIX" (só o clique ativa a cortesia de 3 min, com login
  * na RB para abrir a internet estrangulada) → polling a cada 4 s +
  * "Já paguei, verificar agora" → sucesso (tempo restante + código de
  * resgate) → logout → login local na RB (trava 1).
@@ -429,7 +429,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       return;
     }
     // Logout → login local na RB (trava 1): derruba a sessão de cortesia
-    // 512k e abre a sessão cheia. O retorno cativo reconecta sozinho.
+    // 2M e abre a sessão cheia. O retorno cativo reconecta sozinho.
     window.location.replace(logoutUrl);
   }, [loginOnlyUrl]);
 
@@ -519,7 +519,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     }
     // A cortesia ativa SÓ no clique de copiar (§3.2): concede o grant e
     // leva o navegador ao login da RB, que abre a internet estrangulada
-    // (512k) para pagar — e volta ao portal (?pix=txid) com o QR em aguardo.
+    // (2M) para pagar — e volta ao portal (?pix=txid) com o QR em aguardo.
     if (grace || grantingGrace) return;
     if (!mac) return;
     setGrantingGrace(true);
@@ -680,7 +680,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                     Escolha um plano e pague com PIX. Sem cadastro, sem aplicativo.
                   </p>
                   <p className="text-sm text-[color:var(--portal-muted)]">
-                    Ao copiar o código PIX, liberamos 5 minutos de internet para você pagar no
+                    Ao copiar o código PIX, liberamos 3 minutos de internet para você pagar no
                     app do banco.
                   </p>
                   {/* Só no automático a cobrança é só fora do horário de
@@ -829,7 +829,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                     )}
                   </Button>
                   <p className="text-xs leading-relaxed text-[color:var(--portal-muted)]">
-                    Copie o código para pagar no app do banco. Ao copiar, liberamos 5 minutos de
+                    Copie o código para pagar no app do banco. Ao copiar, liberamos 3 minutos de
                     internet para você pagar — depois o QR continua valendo até expirar.
                   </p>
                   <div className="space-y-1 text-left text-xs leading-relaxed text-[color:var(--portal-muted)]">

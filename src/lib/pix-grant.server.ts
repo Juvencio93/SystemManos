@@ -8,8 +8,8 @@
  *   (retomada na recompra, mesmo de outro passe); máx. 3 não pagas/1h
  *   por MAC; circuit breaker por filial (padrão
  *   25/h) com backoff 5 → 2 min acima do limiar (padrão 5 não pagas em
- *   10 min). A cortesia é um grant `pix_grace` (Session-Timeout 300/120,
- *   Idle-Timeout 15, 512k/512k) — a decisão RADIUS está em
+ *   10 min). A cortesia é um grant `pix_grace` (Session-Timeout 180/120,
+ *   Idle-Timeout 15, 2M/2M) — a decisão RADIUS está em
  *   `pix-radius.server.ts`.
  * - Passe pago: `grant-paid` emite o grant `pix_paid` (TTL de credencial
  *   de 10 min, reemitido a cada login; a sessão é fatiada em 2 h).
@@ -325,7 +325,7 @@ export async function grantPixGrace(
   }
 
   // Recompra durante a cortesia: o MAC já tem uma cortesia ativa de OUTRO
-  // passe (desconectou e reconectou dentro dos 5 min) — retoma ela em vez
+  // passe (desconectou e reconectou dentro dos 3 min) — retoma ela em vez
   // de gastar uma nova concessão e de bater no limite por MAC.
   const activeForMac = await findActivePixGraceGrantForMac(admin, effectiveMac);
   if (activeForMac) {
