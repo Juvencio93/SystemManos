@@ -39,6 +39,10 @@ import {
   type CaixaExtraOverviewRow,
   type CaixaExtraOverviewTotals,
 } from "@/lib/caixa-extra-overview";
+import {
+  summarizeCaixaExtraSalesReport,
+  type CaixaExtraReport,
+} from "@/lib/caixa-extra-report";
 import { decryptSecret, encryptSecret, maskStoredSecret } from "@/lib/crypto.server";
 import { getBranchDisplayName, getCompanyDisplayName } from "@/lib/name-utils";
 import { getPixPspAdapter, pixPassWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
@@ -1280,4 +1284,147 @@ export const listCaixaExtraOverview = createServerFn({ method: "GET" })
       }
       throw error;
     }
+  });
+
+// ---------------------------------------------------------------------------
+// Relatório de vendas (rota /caixa-extra, por filial)
+// ---------------------------------------------------------------------------
+
+export type CaixaExtraSalesReportResponse = {
+  report: CaixaExtraReport;
+  timezone: string;
+};
+
+/**
+ * Vendas de UMA filial: KPIs (hoje/7d/30d, ticket médio, horário de pico),
+ * série diária (7 dias), série por hora (24h) e últimas vendas.
+ *
+ * Escopo igual ao da visão geral: adm vê qualquer filial; matriz só as da
+ * própria empresa; filial só a dela; revenda só as do próprio reseller_id.
+ * Fora do escopo, erro genérico (sem revelar se a filial existe).
+ *
+ * Sem migration ainda: devolve o relatório zerado com
+ * `migrationRequired` embutido no erro? Não — sem as tabelas o relatório
+ * não existe; nesse caso retorna zeros (a rota já mostra o aviso de
+ * migration da visão geral). A consulta de passes usa `paid_at` para
+ * filtrar os últimos 30 dias no banco e limitar o volume.
+ */
+export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) =>
+    parseOrFriendlyError(z.object({ branchId: z.string().uuid() }), data),
+  )
+  .handler(async ({ context, data }): Promise<CaixaExtraSalesReportResponse> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+
+    const { data: roles, error: rolesError } = await admin
+      .from("user_roles")
+      .select("role, company_id, branch_id, reseller_id")
+      .eq("user_id", context.userId);
+    if (rolesError) throw new Error("Não foi possível validar as permissões.");
+
+    const primaryRole = ([...(roles ?? [])] as UserRoleRow[]).sort(
+      (a, b) => ROLE_PRIORITY.indexOf(a.role) - ROLE_PRIORITY.indexOf(b.role),
+    )[0];
+    if (!primaryRole) throw new Error("Usuário sem perfil de acesso configurado.");
+    const role = primaryRole.role;
+
+    const [{ data: branch, error: branchError }, { data: config }] = await Promise.all([
+      admin
+        .from("branches")
+        .select("id, company_id, reseller_id")
+        .eq("id", data.branchId)
+        .maybeSingle(),
+      admin
+        .from("branch_pix_configs")
+        .select("timezone")
+        .eq("branch_id", data.branchId)
+        .maybeSingle(),
+    ]);
+    if (branchError) throw new Error("Não foi possível carregar o relatório de vendas.");
+    if (!branch) throw new Error("Filial fora do seu acesso.");
+
+    const inScope =
+      role === "adm" ||
+      (role === "matriz" && branch.company_id === primaryRole.company_id) ||
+      (role === "filial" && branch.id === primaryRole.branch_id) ||
+      (role === "revenda" &&
+        Boolean(primaryRole.reseller_id) &&
+        branch.reseller_id === primaryRole.reseller_id);
+    if (!inScope) throw new Error("Filial fora do seu acesso.");
+
+    const timezone =
+      typeof config?.timezone === "string" && config.timezone.trim() !== ""
+        ? config.timezone
+        : "America/Sao_Paulo";
+
+    const { data: passes, error: passesError } = await admin
+      .from("wifi_paid_passes")
+      .select("id, plan_id, paid_at")
+      .eq("branch_id", data.branchId)
+      .eq("status", "paid")
+      .gte("paid_at", new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString())
+      .order("paid_at", { ascending: false })
+      .limit(500);
+    if (passesError) {
+      if (isMissingCaixaExtraTable(passesError)) {
+        return {
+          report: summarizeCaixaExtraSalesReport({ charges: [], passes: [], timezone }),
+          timezone,
+        };
+      }
+      throw new Error("Não foi possível carregar o relatório de vendas.");
+    }
+
+    const paidPasses = (passes as { id: string; plan_id: string | null; paid_at: string | null }[] | null) ?? [];
+    const planIds = [...new Set(paidPasses.map((pass) => pass.plan_id).filter(Boolean))] as string[];
+    const passIds = paidPasses.map((pass) => pass.id);
+
+    const [plansResult, chargesResult] = await Promise.all([
+      planIds.length > 0
+        ? admin.from("wifi_paid_plans").select("id, name").in("id", planIds)
+        : Promise.resolve({ data: [], error: null }),
+      passIds.length > 0
+        ? admin
+            .from("wifi_paid_charges")
+            .select("pass_id, amount_cents, paid_at")
+            .in("pass_id", passIds)
+        : Promise.resolve({ data: [], error: null }),
+    ]);
+    // Sem a tabela de planos, a venda aparece sem nome — o relatório segue.
+    // Sem a tabela de cobranças, não há o que somar: relatório zerado.
+    if (chargesResult.error) {
+      if (isMissingCaixaExtraTable(chargesResult.error)) {
+        return {
+          report: summarizeCaixaExtraSalesReport({ charges: [], passes: [], timezone }),
+          timezone,
+        };
+      }
+      throw new Error("Não foi possível carregar o relatório de vendas.");
+    }
+
+    const planNameById = new Map<string, string>(
+      (((plansResult.data as { id: string; name: string }[] | null) ?? []).map((plan) => [
+        plan.id,
+        plan.name,
+      ]) as [string, string][]),
+    );
+
+    const report = summarizeCaixaExtraSalesReport({
+      charges: (
+        (chargesResult.data as { pass_id: string; amount_cents: number; paid_at: string | null }[] | null) ?? []
+      ).map((charge) => ({
+        passId: charge.pass_id,
+        amountCents: charge.amount_cents,
+        paidAt: charge.paid_at,
+      })),
+      passes: paidPasses.map((pass) => ({
+        id: pass.id,
+        planName: pass.plan_id ? (planNameById.get(pass.plan_id) ?? null) : null,
+        paidAt: pass.paid_at,
+      })),
+      timezone,
+    });
+    return { report, timezone };
   });

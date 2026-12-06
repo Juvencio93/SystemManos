@@ -5,6 +5,7 @@ import { Banknote } from "lucide-react";
 
 import { PageHeader } from "@/components/app/page-header";
 import { CaixaExtraConfig } from "@/components/app/caixa-extra-config";
+import { CaixaExtraReport } from "@/components/app/caixa-extra-report";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -224,12 +225,14 @@ function CaixaExtraPage() {
               {row.companyName} — {row.branchName}
               {row.isHeadquarters ? " (Sede)" : ""}
             </h2>
-            <CaixaExtraConfig
-              kind="branch"
-              targetId={row.branchId}
-              unitName={`${row.companyName} — ${row.branchName}${row.isHeadquarters ? " (Sede)" : ""}`}
-              defaultOpen
-            />
+            <div className="space-y-4">
+              <CaixaExtraReport branchId={row.branchId} />
+              <CaixaExtraConfig
+                kind="branch"
+                targetId={row.branchId}
+                unitName={`${row.companyName} — ${row.branchName}${row.isHeadquarters ? " (Sede)" : ""}`}
+              />
+            </div>
           </section>
         ))}
       </div>

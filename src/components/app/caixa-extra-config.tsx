@@ -168,7 +168,9 @@ export function CaixaExtraConfig({
   const updatePlan = useServerFn(updatePaidPlan);
   const togglePlan = useServerFn(setPaidPlanActive);
 
-  const [expanded, setExpanded] = useState(defaultOpen);
+  const [pixOpen, setPixOpen] = useState(defaultOpen);
+  const [modeOpen, setModeOpen] = useState(false);
+  const [plansOpen, setPlansOpen] = useState(false);
   const [provider, setProvider] = useState<"asaas" | "mercadopago" | "lynxpix">("asaas");
   const [accessToken, setAccessToken] = useState("");
   const [pixKey, setPixKey] = useState("");
@@ -347,6 +349,8 @@ export function CaixaExtraConfig({
     }
   };
 
+  const activePlans = plans.filter((plan) => plan.isActive).length;
+
   if (kind === "company") {
     return (
       <div className="rounded-lg border border-border p-3 text-sm text-muted-foreground">
@@ -356,38 +360,38 @@ export function CaixaExtraConfig({
   }
 
   return (
-    <Card className="glass-panel border-primary/20">
-      <CardHeader>
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-          className="flex w-full items-center text-left"
-        >
-          <CardTitle>Caixa Extra — venda de Wi-Fi por tempo (PIX)</CardTitle>
-          <span className="ml-auto text-primary">{expanded ? "−" : "+"}</span>
-        </button>
-        <CardDescription>
-          Venda acesso por tempo sem transformar o comprador em lead. O dinheiro cai direto na
-          conta do estabelecimento. {unitName}
-        </CardDescription>
-      </CardHeader>
-      {expanded && (
-        <CardContent className="space-y-6">
-          {isLoading && <p className="text-sm text-muted-foreground">Carregando...</p>}
-          {isError && (
-            <p className="text-sm text-red-400">Não foi possível carregar a configuração.</p>
-          )}
-          {migrationRequired && (
-            <p className="rounded-lg border border-amber-300/25 bg-amber-300/5 p-3 text-sm">
-              A tabela do Caixa Extra ainda não existe no banco. Aplique a migration{" "}
-              <code>20261205120000_caixa_extra_foundation.sql</code> no SQL Editor do Supabase
-              para liberar esta tela.
-            </p>
-          )}
+    <div className="space-y-4">
+      {isLoading && <p className="text-sm text-muted-foreground">Carregando...</p>}
+      {isError && (
+        <p className="text-sm text-red-400">Não foi possível carregar a configuração.</p>
+      )}
+      {migrationRequired && (
+        <p className="rounded-lg border border-amber-300/25 bg-amber-300/5 p-3 text-sm">
+          A tabela do Caixa Extra ainda não existe no banco. Aplique a migration{" "}
+          <code>20261205120000_caixa_extra_foundation.sql</code> no SQL Editor do Supabase
+          para liberar esta tela.
+        </p>
+      )}
 
-          <div className="space-y-3">
-            <h3 className="font-semibold">Recebimento Pix</h3>
+      <Card className="glass-panel border-primary/20">
+        <CardHeader>
+          <button
+            type="button"
+            aria-expanded={pixOpen}
+            onClick={() => setPixOpen((value) => !value)}
+            className="flex w-full items-center text-left"
+          >
+            <CardTitle>Recebimento Pix</CardTitle>
+            <span className="ml-auto text-primary">{pixOpen ? "−" : "+"}</span>
+          </button>
+          <CardDescription>
+            {config
+              ? `Status: ${statusLabel(config.status)}${config.lastValidatedAt ? ` · última validação ${new Date(config.lastValidatedAt).toLocaleString("pt-BR")}` : ""}${config.hasAccessToken && config.maskedAccessToken ? ` · token ${config.maskedAccessToken}` : ""}`
+              : `Venda acesso por tempo sem transformar o comprador em lead. O dinheiro cai direto na conta do estabelecimento. ${unitName}`}
+          </CardDescription>
+        </CardHeader>
+        {pixOpen && (
+          <CardContent className="space-y-3">
             {config && (
               <p className="text-xs text-muted-foreground">
                 Status: {statusLabel(config.status)}
@@ -548,10 +552,29 @@ export function CaixaExtraConfig({
               existe chave Pix ativa, e cadastra o webhook. Se algo falhar, nada é salvo como
               ativo.
             </p>
-          </div>
+        </CardContent>
+      )}
+      </Card>
 
-          <div className="space-y-3">
-            <h3 className="font-semibold">Modo de cobrança</h3>
+      <Card className="glass-panel border-primary/20">
+        <CardHeader>
+          <button
+            type="button"
+            aria-expanded={modeOpen}
+            onClick={() => setModeOpen((value) => !value)}
+            className="flex w-full items-center text-left"
+          >
+            <CardTitle>Modo de cobrança e horário</CardTitle>
+            <span className="ml-auto text-primary">{modeOpen ? "−" : "+"}</span>
+          </button>
+          <CardDescription>
+            {manualOverride
+              ? "Cobrança manual ligada — o portal é pago o tempo todo."
+              : "Automático — vale o horário de funcionamento abaixo."}
+          </CardDescription>
+        </CardHeader>
+        {modeOpen && (
+          <CardContent className="space-y-3">
             <div className="flex items-center gap-3">
               <Switch
                 checked={manualOverride}
@@ -630,11 +653,29 @@ export function CaixaExtraConfig({
               horário, o portal vira pago. O horário é gravado pelo botão “Salvar horário” — sem
               precisar do Recebimento Pix configurado.
             </p>
-          </div>
+        </CardContent>
+      )}
+      </Card>
 
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="font-semibold">Planos Caixa Extra</h3>
+      <Card className="glass-panel border-primary/20">
+        <CardHeader>
+          <button
+            type="button"
+            aria-expanded={plansOpen}
+            onClick={() => setPlansOpen((value) => !value)}
+            className="flex w-full items-center text-left"
+          >
+            <CardTitle>Planos Caixa Extra</CardTitle>
+            <span className="ml-auto text-primary">{plansOpen ? "−" : "+"}</span>
+          </button>
+          <CardDescription>
+            {activePlans} {activePlans === 1 ? "plano ativo" : "planos ativos"} — o cliente
+            escolhe um deles no portal pago.
+          </CardDescription>
+        </CardHeader>
+        {plansOpen && (
+          <CardContent className="space-y-3">
+            <div className="flex justify-end">
               <Button
                 type="button"
                 variant="outline"
@@ -782,9 +823,9 @@ export function CaixaExtraConfig({
                 </div>
               </div>
             )}
-          </div>
-        </CardContent>
-      )}
-    </Card>
+          </CardContent>
+        )}
+      </Card>
+    </div>
   );
 }
