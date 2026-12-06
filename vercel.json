@@ -14,10 +14,6 @@
     {
       "path": "/api/public/reseller-billing-renewal",
       "schedule": "30 6 * * *"
-    },
-    {
-      "path": "/api/public/pix-pass-settle-pending",
-      "schedule": "* * * * *"
     }
   ],
   "headers": [
