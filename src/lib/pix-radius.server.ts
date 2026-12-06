@@ -294,6 +294,31 @@ export async function getPortalPixMode(
   return { mode: "gratis", branchId: null, config: null, paidSource: null };
 }
 
+/**
+ * Item 13/M19 — o portal grátis só é exibido quando o modo era grátis no
+ * carregamento da página. Quem preencheu o formulário e envia depois da
+ * virada (ex.: 18:00) teria o grant de lead emitido e o login na RB
+ * recusado (401), sem nenhuma explicação. Checar o modo antes de emitir
+ * o grant e recusar com erro leigo. Fail-open: erro de infra (banco
+ * fora) deixa passar como hoje — o RADIUS continua barrando.
+ */
+export async function assertFreePortalMode(
+  admin: any,
+  target: { kind: string; id: string; companyId: string },
+  now: Date = new Date(),
+): Promise<void> {
+  let mode: PaidMode = "gratis";
+  try {
+    mode = (await getPortalPixMode(admin, target, now)).mode;
+  } catch (error) {
+    console.error("[submitPortalLead] mode check unavailable:", error);
+    return;
+  }
+  if (mode === "pago") {
+    throw new Error("O Wi-Fi grátis acabou de encerrar — agora é pago.");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Passe vinculado a um grant (pending_checkin.pass_id)
 // ---------------------------------------------------------------------------

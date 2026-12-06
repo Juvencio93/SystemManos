@@ -298,6 +298,15 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     return Math.max(0, Math.floor((Date.parse(paid.activePaidPass.expiresAt) - nowMs) / 1000));
   }, [paid.activePaidPass, nowMs]);
 
+  // Item 13/M17 — minutos até o Wi-Fi ficar grátis (só no pago automático).
+  // Null quando não há próxima abertura ou ela já passou.
+  const minutesToFree = useMemo(() => {
+    if (!paid.nextFreeAt) return null;
+    const ms = Date.parse(paid.nextFreeAt) - nowMs;
+    if (ms <= 0) return null;
+    return Math.ceil(ms / 60000);
+  }, [paid.nextFreeAt, nowMs]);
+
   // Restaura o QR após o login de cortesia (?pix=txid): o payload fica na
   // sessionStorage; sem ele, a tela de aguardo mostra o estado sem o QR
   // (o código já está na área de transferência).
@@ -846,6 +855,16 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                       Wi-Fi grátis em horário de funcionamento.
                     </p>
                   ) : null}
+                  {/* Item 13/M17 — faltando menos de 30 min para o grátis,
+                      avisar: comprar agora é pagar por tempo que seria grátis. */}
+                  {paid.paidSource === "auto" &&
+                  minutesToFree !== null &&
+                  minutesToFree <= 30 &&
+                  paid.nextFreeLabel ? (
+                    <p className="text-sm font-medium text-amber-600">
+                      Wi-Fi grátis a partir das {paid.nextFreeLabel} — vale a pena esperar?
+                    </p>
+                  ) : null}
                 </div>
 
                 {noMacBanner}
@@ -1162,6 +1181,11 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                       {formatSecondsLeft(successSecondsLeft)}
                     </strong>
                   </p>
+                  {/* Item 13/M16 — o relógio corre desde o pagamento, não do
+                      primeiro uso: dizer isso de cara, sem surpresa depois. */}
+                  <p className="text-xs text-[color:var(--portal-muted)]">
+                    O tempo começou a contar no momento do pagamento.
+                  </p>
                 </div>
 
                 {success.rescueCode && (
@@ -1194,6 +1218,26 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                     </Button>
                   </div>
                 )}
+
+                {/* Item 13/M18 — referência da compra para o suporte: se o
+                    aparelho trocar o MAC e o código se perder, o txid é o
+                    que o suporte usa para achar o passe. Tocar copia. */}
+                <p className="text-xs leading-relaxed text-[color:var(--portal-muted)]">
+                  Referência para o suporte:{" "}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyText(success.txid);
+                      toast[ok ? "success" : "error"](
+                        ok ? "Referência copiada!" : "Não consegui copiar — anote a referência.",
+                      );
+                    }}
+                    className="font-mono break-all underline underline-offset-2"
+                    title="Copiar referência"
+                  >
+                    {success.txid}
+                  </button>
+                </p>
 
                 <div className="space-y-2">
                   <Button
@@ -1244,6 +1288,14 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                       {formatSecondsLeft(alreadyPaidSecondsLeft)}
                     </strong>
                   </p>
+                  {/* Item 13/B10 — o tempo acaba sem aviso: avisar nos
+                      últimos 5 min, com o botão de comprar mais tempo logo
+                      abaixo. */}
+                  {alreadyPaidSecondsLeft > 0 && alreadyPaidSecondsLeft <= 300 ? (
+                    <p className="text-sm font-medium text-amber-600">
+                      Seu tempo acaba em 5 minutos — compre mais tempo antes de cair.
+                    </p>
+                  ) : null}
                 </div>
 
                 {paid.activePaidPass.rescueCode && (
@@ -1271,6 +1323,24 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                     </Button>
                   </div>
                 )}
+
+                {/* Item 13/M18 — referência da compra para o suporte. */}
+                <p className="text-xs leading-relaxed text-[color:var(--portal-muted)]">
+                  Referência para o suporte:{" "}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await copyText(paid.activePaidPass?.txid ?? "");
+                      toast[ok ? "success" : "error"](
+                        ok ? "Referência copiada!" : "Não consegui copiar — anote a referência.",
+                      );
+                    }}
+                    className="font-mono break-all underline underline-offset-2"
+                    title="Copiar referência"
+                  >
+                    {paid.activePaidPass.txid}
+                  </button>
+                </p>
 
                 <div className="space-y-2">
                   <Button

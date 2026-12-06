@@ -130,3 +130,128 @@ export function resolvePaidMode(input: {
 
   return "pago";
 }
+
+type LocalDateParts = {
+  year: number;
+  month: number;
+  day: number;
+  weekday: string;
+  hour: number;
+  minute: number;
+};
+
+/** Data/hora local completa de um instante, no fuso informado. */
+function localDateParts(now: Date, timezone: string): LocalDateParts | null {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(now);
+    const get = (type: string) => parts.find((part) => part.type === type)?.value;
+    const weekday = (get("weekday") ?? "").slice(0, 3).toLowerCase();
+    const year = Number(get("year"));
+    const month = Number(get("month"));
+    const day = Number(get("day"));
+    const hour = Number(get("hour"));
+    const minute = Number(get("minute"));
+    if (
+      !(WEEKDAYS as readonly string[]).includes(weekday) ||
+      [year, month, day, hour, minute].some((value) => Number.isNaN(value))
+    ) {
+      return null;
+    }
+    // Com hour12:false alguns ambientes devolvem "24" para a meia-noite
+    // do mesmo dia informado pelo formatador.
+    return { year, month, day, weekday, hour: hour % 24, minute };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Horário de parede (ano/mês/dia/hora/minuto) num fuso → instante UTC.
+ * Resolve o deslocamento do fuso por aproximação iterativa (converge em
+ * 2 passos; o Brasil não tem horário de verão desde 2019, mas a conta
+ * segue correta em qualquer fuso).
+ */
+function zonedTimeToUtc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  timezone: string,
+): Date | null {
+  const target = Date.UTC(year, month - 1, day, hour, minute);
+  let guess = target;
+  for (let i = 0; i < 3; i++) {
+    const parts = localDateParts(new Date(guess), timezone);
+    if (!parts) return null;
+    const asUtc = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
+    const diff = asUtc - target;
+    if (diff === 0) return new Date(guess);
+    guess -= diff;
+  }
+  return new Date(guess);
+}
+
+/**
+ * Próxima abertura do Wi-Fi grátis (item 13/M17) — o instante em que o
+ * modo vira "gratis" pela agenda, ou null quando não há próxima abertura
+ * (override manual, sem agenda, dado inválido). Só faz sentido chamar
+ * quando o modo atual é "pago": a próxima abertura é sempre a próxima
+ * janela da agenda estritamente depois de `now` (a virada de dia já
+ * está embutida — a abertura de hoje vale mesmo com `close <= open`).
+ */
+export function nextFreeAt(input: {
+  manualOverride: boolean;
+  autoSchedule: PaidModeSchedule | null;
+  timezone?: string;
+  now?: Date;
+}): Date | null {
+  if (input.manualOverride) return null;
+
+  const schedule = input.autoSchedule;
+  if (
+    !schedule ||
+    typeof schedule !== "object" ||
+    Array.isArray(schedule) ||
+    Object.keys(schedule).length === 0
+  ) {
+    return null;
+  }
+
+  const timezone = input.timezone?.trim() || "America/Sao_Paulo";
+  const now = input.now ?? new Date();
+  const todayParts = localDateParts(now, timezone);
+  if (!todayParts) return null;
+
+  let best: number | null = null;
+  for (let offset = 0; offset < 8; offset++) {
+    const day = new Date(
+      Date.UTC(todayParts.year, todayParts.month - 1, todayParts.day + offset),
+    );
+    const weekday = WEEKDAYS[day.getUTCDay()];
+    const window = windowFor(schedule, weekday);
+    if (window === null) return null;
+    if (!window) continue;
+    const open = zonedTimeToUtc(
+      day.getUTCFullYear(),
+      day.getUTCMonth() + 1,
+      day.getUTCDate(),
+      Math.floor(window.open / 60),
+      window.open % 60,
+      timezone,
+    );
+    if (!open) return null;
+    const ms = open.getTime();
+    if (ms > now.getTime() && (best === null || ms < best)) best = ms;
+  }
+  return best === null ? null : new Date(best);
+}
