@@ -62,6 +62,9 @@ import { Route as ApiInternalMikrotikActivationRouteImport } from './routes/api/
 import { Route as ApiInternalRadiusAuthorizeRouteImport } from './routes/api/internal/radius-authorize'
 import { Route as ApiInternalRadiusConfigRouteImport } from './routes/api/internal/radius-config'
 import { Route as ApiPixPassCreateRouteImport } from './routes/api/pix-pass.create'
+import { Route as ApiPixPassGrantGraceRouteImport } from './routes/api/pix-pass.grant-grace'
+import { Route as ApiPixPassGrantPaidRouteImport } from './routes/api/pix-pass.grant-paid'
+import { Route as ApiPixPassRedeemRouteImport } from './routes/api/pix-pass.redeem'
 import { Route as ApiPixPassStatusRouteImport } from './routes/api/pix-pass.status'
 import { Route as ApiPublicAsaasClientRouteImport } from './routes/api/public/asaas-client'
 import { Route as ApiPublicAsaasManagerRouteImport } from './routes/api/public/asaas-manager'
@@ -367,6 +370,21 @@ const ApiPixPassCreateRoute = ApiPixPassCreateRouteImport.update({
   path: '/api/pix-pass/create',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiPixPassGrantGraceRoute = ApiPixPassGrantGraceRouteImport.update({
+  id: '/api/pix-pass/grant-grace',
+  path: '/api/pix-pass/grant-grace',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPixPassGrantPaidRoute = ApiPixPassGrantPaidRouteImport.update({
+  id: '/api/pix-pass/grant-paid',
+  path: '/api/pix-pass/grant-paid',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPixPassRedeemRoute = ApiPixPassRedeemRouteImport.update({
+  id: '/api/pix-pass/redeem',
+  path: '/api/pix-pass/redeem',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPixPassStatusRoute = ApiPixPassStatusRouteImport.update({
   id: '/api/pix-pass/status',
   path: '/api/pix-pass/status',
@@ -508,6 +526,9 @@ export interface FileRoutesByFullPath {
   '/api/internal/radius-authorize': typeof ApiInternalRadiusAuthorizeRoute
   '/api/internal/radius-config': typeof ApiInternalRadiusConfigRoute
   '/api/pix-pass/create': typeof ApiPixPassCreateRoute
+  '/api/pix-pass/grant-grace': typeof ApiPixPassGrantGraceRoute
+  '/api/pix-pass/grant-paid': typeof ApiPixPassGrantPaidRoute
+  '/api/pix-pass/redeem': typeof ApiPixPassRedeemRoute
   '/api/pix-pass/status': typeof ApiPixPassStatusRoute
   '/api/public/asaas-client': typeof ApiPublicAsaasClientRoute
   '/api/public/asaas-manager': typeof ApiPublicAsaasManagerRoute
@@ -577,6 +598,9 @@ export interface FileRoutesByTo {
   '/api/internal/radius-authorize': typeof ApiInternalRadiusAuthorizeRoute
   '/api/internal/radius-config': typeof ApiInternalRadiusConfigRoute
   '/api/pix-pass/create': typeof ApiPixPassCreateRoute
+  '/api/pix-pass/grant-grace': typeof ApiPixPassGrantGraceRoute
+  '/api/pix-pass/grant-paid': typeof ApiPixPassGrantPaidRoute
+  '/api/pix-pass/redeem': typeof ApiPixPassRedeemRoute
   '/api/pix-pass/status': typeof ApiPixPassStatusRoute
   '/api/public/asaas-client': typeof ApiPublicAsaasClientRoute
   '/api/public/asaas-manager': typeof ApiPublicAsaasManagerRoute
@@ -649,6 +673,9 @@ export interface FileRoutesById {
   '/api/internal/radius-authorize': typeof ApiInternalRadiusAuthorizeRoute
   '/api/internal/radius-config': typeof ApiInternalRadiusConfigRoute
   '/api/pix-pass/create': typeof ApiPixPassCreateRoute
+  '/api/pix-pass/grant-grace': typeof ApiPixPassGrantGraceRoute
+  '/api/pix-pass/grant-paid': typeof ApiPixPassGrantPaidRoute
+  '/api/pix-pass/redeem': typeof ApiPixPassRedeemRoute
   '/api/pix-pass/status': typeof ApiPixPassStatusRoute
   '/api/public/asaas-client': typeof ApiPublicAsaasClientRoute
   '/api/public/asaas-manager': typeof ApiPublicAsaasManagerRoute
@@ -721,6 +748,9 @@ export interface FileRouteTypes {
     | '/api/internal/radius-authorize'
     | '/api/internal/radius-config'
     | '/api/pix-pass/create'
+    | '/api/pix-pass/grant-grace'
+    | '/api/pix-pass/grant-paid'
+    | '/api/pix-pass/redeem'
     | '/api/pix-pass/status'
     | '/api/public/asaas-client'
     | '/api/public/asaas-manager'
@@ -790,6 +820,9 @@ export interface FileRouteTypes {
     | '/api/internal/radius-authorize'
     | '/api/internal/radius-config'
     | '/api/pix-pass/create'
+    | '/api/pix-pass/grant-grace'
+    | '/api/pix-pass/grant-paid'
+    | '/api/pix-pass/redeem'
     | '/api/pix-pass/status'
     | '/api/public/asaas-client'
     | '/api/public/asaas-manager'
@@ -861,6 +894,9 @@ export interface FileRouteTypes {
     | '/api/internal/radius-authorize'
     | '/api/internal/radius-config'
     | '/api/pix-pass/create'
+    | '/api/pix-pass/grant-grace'
+    | '/api/pix-pass/grant-paid'
+    | '/api/pix-pass/redeem'
     | '/api/pix-pass/status'
     | '/api/public/asaas-client'
     | '/api/public/asaas-manager'
@@ -905,6 +941,9 @@ export interface RootRouteChildren {
   ApiInternalRadiusAuthorizeRoute: typeof ApiInternalRadiusAuthorizeRoute
   ApiInternalRadiusConfigRoute: typeof ApiInternalRadiusConfigRoute
   ApiPixPassCreateRoute: typeof ApiPixPassCreateRoute
+  ApiPixPassGrantGraceRoute: typeof ApiPixPassGrantGraceRoute
+  ApiPixPassGrantPaidRoute: typeof ApiPixPassGrantPaidRoute
+  ApiPixPassRedeemRoute: typeof ApiPixPassRedeemRoute
   ApiPixPassStatusRoute: typeof ApiPixPassStatusRoute
   ApiPublicAsaasClientRoute: typeof ApiPublicAsaasClientRoute
   ApiPublicAsaasManagerRoute: typeof ApiPublicAsaasManagerRoute
@@ -1295,6 +1334,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPixPassCreateRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/pix-pass/grant-grace': {
+      id: '/api/pix-pass/grant-grace'
+      path: '/api/pix-pass/grant-grace'
+      fullPath: '/api/pix-pass/grant-grace'
+      preLoaderRoute: typeof ApiPixPassGrantGraceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/pix-pass/grant-paid': {
+      id: '/api/pix-pass/grant-paid'
+      path: '/api/pix-pass/grant-paid'
+      fullPath: '/api/pix-pass/grant-paid'
+      preLoaderRoute: typeof ApiPixPassGrantPaidRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/pix-pass/redeem': {
+      id: '/api/pix-pass/redeem'
+      path: '/api/pix-pass/redeem'
+      fullPath: '/api/pix-pass/redeem'
+      preLoaderRoute: typeof ApiPixPassRedeemRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/pix-pass/status': {
       id: '/api/pix-pass/status'
       path: '/api/pix-pass/status'
@@ -1521,6 +1581,9 @@ const rootRouteChildren: RootRouteChildren = {
   ApiInternalRadiusAuthorizeRoute: ApiInternalRadiusAuthorizeRoute,
   ApiInternalRadiusConfigRoute: ApiInternalRadiusConfigRoute,
   ApiPixPassCreateRoute: ApiPixPassCreateRoute,
+  ApiPixPassGrantGraceRoute: ApiPixPassGrantGraceRoute,
+  ApiPixPassGrantPaidRoute: ApiPixPassGrantPaidRoute,
+  ApiPixPassRedeemRoute: ApiPixPassRedeemRoute,
   ApiPixPassStatusRoute: ApiPixPassStatusRoute,
   ApiPublicAsaasClientRoute: ApiPublicAsaasClientRoute,
   ApiPublicAsaasManagerRoute: ApiPublicAsaasManagerRoute,
