@@ -263,6 +263,33 @@ export async function findActivePixPassForMac(
   return data as PixPassRow;
 }
 
+/**
+ * Passe pendente recente de um MAC na filial (PR #267): o mais recente
+ * criado há no máximo 2 h — mesma janela da passada do cron. Serve à
+ * confirmação na reconexão: ao abrir o portal, o servidor verifica esse
+ * passe na API do PSP e dá baixa se já foi pago.
+ */
+export async function findRecentPendingPixPassForMac(
+  admin: any,
+  branchId: string,
+  mac: string,
+  now: Date = new Date(),
+): Promise<PixPassRow | null> {
+  const since = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await admin
+    .from("wifi_paid_passes")
+    .select(PIX_PASS_COLUMNS)
+    .eq("branch_id", branchId)
+    .eq("mac_address", mac)
+    .eq("status", "pending")
+    .gte("created_at", since)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error || !data) return null;
+  return data as PixPassRow;
+}
+
 export async function findBranchPixConfig(
   admin: any,
   branchId: string,

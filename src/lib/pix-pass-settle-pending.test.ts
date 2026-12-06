@@ -11,6 +11,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  findRecentPendingPixPassForMac,
   settlePendingPixPasses,
   type PixPassRow,
   type SettlePixPassOutcome,
@@ -100,6 +101,43 @@ function makeFakeAdmin(rows: PixPassRow[]) {
     },
   };
 }
+
+describe("findRecentPendingPixPassForMac", () => {
+  it("devolve o pendente recente do MAC e ignora o antigo", async () => {
+    const recent = passRow({ id: "pass-recent", created_at: "2026-12-06T10:49:17.000Z" });
+    const calls: Array<[string, unknown]> = [];
+    const admin = {
+      from(table: string) {
+        if (table !== "wifi_paid_passes") throw new Error(`unexpected table ${table}`);
+        const query = {
+          select: () => query,
+          eq: (col: string, value: unknown) => {
+            calls.push([col, value]);
+            return query;
+          },
+          gte: (col: string, value: string) => {
+            calls.push([col, value]);
+            return query;
+          },
+          order: () => query,
+          limit: () => query,
+          maybeSingle: async () => ({ data: recent, error: null }),
+        };
+        return query;
+      },
+    };
+    const found = await findRecentPendingPixPassForMac(
+      admin as never,
+      "branch-1",
+      "AA:BB:CC:DD:EE:FF",
+      new Date("2026-12-06T10:50:00.000Z"),
+    );
+    expect(found?.id).toBe("pass-recent");
+    // Janela de 2 h: criado às 10:49, consulta às 10:50 → since = 08:50.
+    expect(calls).toContainEqual(["created_at", "2026-12-06T08:50:00.000Z"]);
+    expect(calls).toContainEqual(["status", "pending"]);
+  });
+});
 
 describe("settlePendingPixPasses", () => {
   it("dá baixa no pago e ignora o ainda não pago", async () => {
