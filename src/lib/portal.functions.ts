@@ -18,7 +18,7 @@ import {
   type HotspotLogin,
 } from "@/lib/hotspot-access.server";
 import { normalizeUrl } from "@/lib/url-utils";
-import { getBranchPixMode } from "@/lib/pix-radius.server";
+import { getPortalPixMode } from "@/lib/pix-radius.server";
 import {
   findActivePixPassForMac,
   normalizePixMac,
@@ -87,10 +87,14 @@ function readHandoffCookie(cookieHeader: string | null): string | null {
 }
 
 /**
- * Caixa Extra v1 (PR 3, §6.1): decide o modo da filial e monta os dados
- * do portal pago. Fail-open: qualquer falha (config ausente, PSP não
- * validado, banco indisponível) devolve GRÁTIS — o portal gratuito
- * continua funcionando exatamente como hoje.
+ * Caixa Extra v1 (PR 3, §6.1): decide o modo do alvo do portal e monta
+ * os dados do portal pago. Fail-open: qualquer falha (config ausente,
+ * PSP não validado, banco indisponível) devolve GRÁTIS — o portal
+ * gratuito continua funcionando exatamente como hoje.
+ *
+ * Empresa (matriz cadastrada sem filial separada) usa a config e os
+ * planos da filial sede — o portal da empresa vende como se fosse o
+ * da sede. Filial usa a própria config. Evento nunca vende.
  *
  * O MAC e o link-login-only vêm do handoff cativo (cookie) ou, como
  * retaguarda, dos parâmetros da URL (?mac=, ?link-login-only=).
@@ -100,8 +104,6 @@ async function getPaidPortalData(
   target: { kind: string; id: string; companyId: string },
   request: Request | undefined,
 ): Promise<PaidPortalData> {
-  if (target.kind !== "branch") return { ...EMPTY_PAID_DATA };
-  const branchId = target.id;
   const now = new Date();
 
   let handoff: PixHandoffRow | null = null;
@@ -129,8 +131,8 @@ async function getPaidPortalData(
     captiveReturn: Boolean(handoff),
   };
 
-  const { mode } = await getBranchPixMode(admin, branchId, now);
-  if (mode !== "pago") {
+  const { mode, branchId } = await getPortalPixMode(admin, target, now);
+  if (!branchId || mode !== "pago") {
     return { ...EMPTY_PAID_DATA, branchId, hotspot };
   }
 

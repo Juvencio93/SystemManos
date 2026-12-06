@@ -212,6 +212,60 @@ export async function getBranchPixMode(
   }
 }
 
+/**
+ * Filial sede (matriz) da empresa — a filial que representa a matriz
+ * quando a empresa foi cadastrada sem filial separada. Fail-open: sem
+ * sede ou erro de banco, devolve null e o portal segue gratuito.
+ */
+export async function getHeadquartersBranchId(
+  admin: any,
+  companyId: string,
+): Promise<string | null> {
+  try {
+    const { data, error } = await admin
+      .from("branches")
+      .select("id")
+      .eq("company_id", companyId)
+      .eq("is_headquarters", true)
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    if (error || !data) return null;
+    return (data as { id: string }).id;
+  } catch (error) {
+    console.error("[pix-radius] headquarters branch error:", error);
+    return null;
+  }
+}
+
+/**
+ * Modo pago do alvo do portal (Caixa Extra) — resolvedor compartilhado
+ * entre o portal e o RADIUS, para a decisão nunca divergir entre os
+ * dois pontos.
+ *
+ * - Filial → a própria config de PIX.
+ * - Empresa (matriz cadastrada sem filial separada) → a config da
+ *   filial sede; sem sede ou sem config, GRÁTIS (fail-open).
+ * - Evento ou qualquer outro alvo → GRÁTIS.
+ */
+export async function getPortalPixMode(
+  admin: any,
+  target: { kind: string; id: string; companyId: string },
+  now: Date = new Date(),
+): Promise<{ mode: PaidMode; branchId: string | null; config: BranchPixConfigForMode | null }> {
+  if (target.kind === "branch") {
+    const { mode, config } = await getBranchPixMode(admin, target.id, now);
+    return { mode, branchId: target.id, config };
+  }
+  if (target.kind === "company") {
+    const branchId = await getHeadquartersBranchId(admin, target.companyId);
+    if (!branchId) return { mode: "gratis", branchId: null, config: null };
+    const { mode, config } = await getBranchPixMode(admin, branchId, now);
+    return { mode, branchId, config };
+  }
+  return { mode: "gratis", branchId: null, config: null };
+}
+
 // ---------------------------------------------------------------------------
 // Passe vinculado a um grant (pending_checkin.pass_id)
 // ---------------------------------------------------------------------------

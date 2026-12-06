@@ -5,6 +5,7 @@ import {
   decidePixRadiusReply,
   findPixPassById,
   getBranchPixMode,
+  getPortalPixMode,
   toPixRadiusPassState,
   type PixGrantKind,
 } from "@/lib/pix-radius.server";
@@ -334,11 +335,14 @@ export async function authorizeHotspotAccess(
   }
 
   // Modo PAGO + grant de lead → 401: a sessão gratuita não atravessa a
-  // virada para o modo pago (caso 5, §6.2). O portal pago assume.
-  if (data.portal_target_kind === "branch") {
-    const { mode } = await getBranchPixMode(admin, data.portal_target_id as string);
-    if (mode === "pago") return null;
-  }
+  // virada para o modo pago (caso 5, §6.2). O portal pago assume. O alvo
+  // pode ser filial ou empresa — a empresa usa o modo da filial sede.
+  const { mode: portalPixMode } = await getPortalPixMode(admin, {
+    kind: data.portal_target_kind,
+    id: data.portal_target_id as string,
+    companyId: data.company_id,
+  });
+  if (portalPixMode === "pago") return null;
 
   // FreeRADIUS only calls this endpoint after the grant is valid and the RB
   // has accepted the credentials. Record the pending check-in exactly once;

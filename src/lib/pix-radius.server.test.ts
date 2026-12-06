@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 import {
   decidePixRadiusReply,
   getBranchPixMode,
+  getPortalPixMode,
   isPixConfigSellable,
   PIX_GRACE_BACKOFF_SESSION_SECONDS,
   PIX_GRACE_SESSION_SECONDS,
@@ -245,6 +246,134 @@ describe("getBranchPixMode", () => {
       },
     };
     expect((await getBranchPixMode(throwing, "branch-1", NOW)).mode).toBe("gratis");
+  });
+});
+
+describe("getPortalPixMode — empresa usa a sede", () => {
+  const sellable: BranchPixConfigForMode = {
+    status: "active",
+    psp_provider: "lynxpix",
+    access_token_encrypted: "enc:v1:xxx",
+    manual_override: true,
+    auto_schedule: null,
+    timezone: "America/Sao_Paulo",
+  };
+
+  function portalFakeAdmin(opts: {
+    headquartersBranchId: string | null;
+    config: BranchPixConfigForMode | null;
+    throwOn?: "branches" | "configs";
+  }) {
+    return {
+      from: (table: string) => {
+        if (table === "branches") {
+          if (opts.throwOn === "branches") throw new Error("banco fora do ar");
+          return {
+            select: () => ({
+              eq: () => ({
+                eq: () => ({
+                  order: () => ({
+                    limit: () => ({
+                      maybeSingle: async () => ({
+                        data: opts.headquartersBranchId
+                          ? { id: opts.headquartersBranchId }
+                          : null,
+                        error: null,
+                      }),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          };
+        }
+        if (opts.throwOn === "configs") throw new Error("banco fora do ar");
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: opts.config, error: null }),
+            }),
+          }),
+        };
+      },
+    };
+  }
+
+  it("filial inalterada: usa a própria config", async () => {
+    const result = await getPortalPixMode(
+      portalFakeAdmin({ headquartersBranchId: "branch-sede", config: sellable }),
+      { kind: "branch", id: "branch-1", companyId: "company-1" },
+      NOW,
+    );
+    expect(result.mode).toBe("pago");
+    expect(result.branchId).toBe("branch-1");
+  });
+
+  it("empresa com sede paga → pago, com os planos da sede", async () => {
+    const result = await getPortalPixMode(
+      portalFakeAdmin({ headquartersBranchId: "branch-sede", config: sellable }),
+      { kind: "company", id: "company-1", companyId: "company-1" },
+      NOW,
+    );
+    expect(result.mode).toBe("pago");
+    expect(result.branchId).toBe("branch-sede");
+  });
+
+  it("empresa sem sede → grátis", async () => {
+    const result = await getPortalPixMode(
+      portalFakeAdmin({ headquartersBranchId: null, config: sellable }),
+      { kind: "company", id: "company-1", companyId: "company-1" },
+      NOW,
+    );
+    expect(result.mode).toBe("gratis");
+    expect(result.branchId).toBeNull();
+  });
+
+  it("empresa com sede sem config → grátis (fail-open)", async () => {
+    const result = await getPortalPixMode(
+      portalFakeAdmin({ headquartersBranchId: "branch-sede", config: null }),
+      { kind: "company", id: "company-1", companyId: "company-1" },
+      NOW,
+    );
+    expect(result.mode).toBe("gratis");
+    expect(result.branchId).toBe("branch-sede");
+  });
+
+  it("empresa com sede e PSP não validado → grátis", async () => {
+    const result = await getPortalPixMode(
+      portalFakeAdmin({
+        headquartersBranchId: "branch-sede",
+        config: { ...sellable, status: "error" },
+      }),
+      { kind: "company", id: "company-1", companyId: "company-1" },
+      NOW,
+    );
+    expect(result.mode).toBe("gratis");
+  });
+
+  it("evento nunca vende", async () => {
+    const result = await getPortalPixMode(
+      portalFakeAdmin({ headquartersBranchId: "branch-sede", config: sellable }),
+      { kind: "event", id: "event-1", companyId: "company-1" },
+      NOW,
+    );
+    expect(result.mode).toBe("gratis");
+    expect(result.branchId).toBeNull();
+  });
+
+  it("fail-open: erro de banco na sede ou na config → grátis", async () => {
+    const noHq = await getPortalPixMode(
+      portalFakeAdmin({ headquartersBranchId: null, config: sellable, throwOn: "branches" }),
+      { kind: "company", id: "company-1", companyId: "company-1" },
+      NOW,
+    );
+    expect(noHq.mode).toBe("gratis");
+    const noConfig = await getPortalPixMode(
+      portalFakeAdmin({ headquartersBranchId: "branch-sede", config: null, throwOn: "configs" }),
+      { kind: "company", id: "company-1", companyId: "company-1" },
+      NOW,
+    );
+    expect(noConfig.mode).toBe("gratis");
   });
 });
 
