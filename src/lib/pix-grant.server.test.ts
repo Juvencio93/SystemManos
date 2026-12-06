@@ -54,6 +54,20 @@ class FakeQuery {
   private patch: Row | null = null;
   private inserted: Row | null = null;
   private upserted: { row: Row; onConflict: string } | null = null;
+  private sortCol: string | null = null;
+  private sortAsc = true;
+  private limitN: number | null = null;
+
+  order(col: string, options?: { ascending?: boolean }): this {
+    this.sortCol = col;
+    this.sortAsc = options?.ascending ?? true;
+    return this;
+  }
+
+  limit(n: number): this {
+    this.limitN = n;
+    return this;
+  }
 
   constructor(
     private readonly table: string,
@@ -109,9 +123,26 @@ class FakeQuery {
   }
 
   private rows(): Row[] {
-    return (this.store[this.table] ?? []).filter((row) =>
+    let rows = (this.store[this.table] ?? []).filter((row) =>
       this.filters.every((filter) => filter(row)),
     );
+    if (this.sortCol) {
+      const col = this.sortCol;
+      const asc = this.sortAsc;
+      rows = [...rows].sort((a, b) =>
+        String(a[col] ?? "") < String(b[col] ?? "")
+          ? asc
+            ? -1
+            : 1
+          : String(a[col] ?? "") > String(b[col] ?? "")
+            ? asc
+              ? 1
+              : -1
+            : 0,
+      );
+    }
+    if (this.limitN != null) rows = rows.slice(0, this.limitN);
+    return rows;
   }
 
   private execute(): { data: unknown; error: unknown } {
@@ -157,6 +188,8 @@ function makeFakeAdmin(input: {
   grants?: Row[];
   handoffs?: Row[];
   blocks?: Row[];
+  branches?: Row[];
+  devices?: Row[];
 }) {
   const store: Record<string, Row[]> = {
     wifi_paid_passes: [...(input.passes ?? [])],
@@ -164,7 +197,8 @@ function makeFakeAdmin(input: {
     hotspot_access_grants: [...(input.grants ?? [])],
     hotspot_portal_handoffs: [...(input.handoffs ?? [])],
     wifi_pix_redeem_blocks: [...(input.blocks ?? [])],
-    hotspot_devices: [
+    branches: [...(input.branches ?? [])],
+    hotspot_devices: input.devices ?? [
       {
         id: DEVICE_ID,
         company_id: COMPANY_ID,
@@ -481,6 +515,101 @@ describe("grantPixPaid", () => {
     });
     expect(wrongMac.outcome).toBe("denied");
     if (wrongMac.outcome === "denied") expect(wrongMac.reason).toBe("mac_mismatch");
+  });
+});
+
+describe("RB sem filial vinculada (empresa com matriz sem filial)", () => {
+  const branchlessDevice = {
+    id: DEVICE_ID,
+    company_id: COMPANY_ID,
+    branch_id: null,
+    hotspot_config_id: "cfg-1",
+    assignment_version: 3,
+    assignment_applied_version: 3,
+    status: "operational",
+  };
+  const hqBranch = {
+    id: BRANCH_ID,
+    company_id: COMPANY_ID,
+    is_headquarters: true,
+    created_at: isoAgo(24 * 3600 * 1000),
+  };
+  const branchlessAdmin = (extra: Parameters<typeof makeFakeAdmin>[0] = {}) =>
+    makeFakeAdmin({
+      branches: [hqBranch],
+      devices: [branchlessDevice],
+      configs: [graceConfigRow()],
+      handoffs: [handoffRow()],
+      ...extra,
+    });
+
+  it("cortesia concedida quando o passe é da filial sede", async () => {
+    const admin = branchlessAdmin({ passes: [passRow()] });
+    const outcome = await grantPixGrace(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("granted");
+    if (outcome.outcome !== "granted") return;
+    expect(outcome.sessionSeconds).toBe(300);
+    expect(admin._store.hotspot_access_grants).toHaveLength(1);
+    expect(admin._store.hotspot_access_grants[0].grant_kind).toBe("pix_grace");
+  });
+
+  it("cortesia negada quando o passe é de filial que não é a sede", async () => {
+    const admin = branchlessAdmin({
+      passes: [passRow({ branch_id: OTHER_BRANCH_ID })],
+    });
+    const outcome = await grantPixGrace(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("denied");
+    if (outcome.outcome === "denied") expect(outcome.reason).toBe("grant_failed");
+    expect(admin._store.hotspot_access_grants).toHaveLength(0);
+  });
+
+  it("passe pago concedido para RB sem filial (sede)", async () => {
+    const admin = branchlessAdmin({
+      passes: [
+        passRow({
+          status: "paid",
+          paid_at: isoAgo(1000),
+          expires_at: isoIn(3600 * 1000),
+          rescue_code: "K7M9P2X4",
+        }),
+      ],
+    });
+    const outcome = await grantPixPaid(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("granted");
+    if (outcome.outcome !== "granted") return;
+    expect(admin._store.hotspot_access_grants[0].grant_kind).toBe("pix_paid");
+  });
+
+  it("resgate funciona para RB sem filial (sede)", async () => {
+    const admin = branchlessAdmin({
+      passes: [
+        passRow({
+          status: "paid",
+          paid_at: isoAgo(1000),
+          expires_at: isoIn(3600 * 1000),
+          rescue_code: "K7M9P2X4",
+        }),
+      ],
+    });
+    const outcome = await redeemPixPass(admin, {
+      branchId: BRANCH_ID,
+      code: "K7M9P2X4",
+      macAddress: NEW_MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("redeemed");
   });
 });
 

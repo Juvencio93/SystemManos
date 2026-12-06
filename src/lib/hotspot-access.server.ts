@@ -5,6 +5,7 @@ import {
   decidePixRadiusReply,
   findPixPassById,
   getBranchPixMode,
+  getHeadquartersBranchId,
   getPortalPixMode,
   toPixRadiusPassState,
   type PixGrantKind,
@@ -239,10 +240,17 @@ export async function issuePixAccessGrant(
   if (!mac) throw new Error("Não foi possível identificar o dispositivo no HotSpot.");
 
   const { data: device, error: deviceError } = await (admin as any).from("hotspot_devices").select("*").eq("id", input.deviceId).maybeSingle();
+  // RB sem filial vinculada: o passe é da filial sede — aceitar o alvo
+  // "branch" quando ele for a sede da empresa (a checagem continua negando
+  // qualquer outra filial). Sem sede, o comportamento é o de sempre.
+  const hqBranchId =
+    device && !device.branch_id
+      ? await getHeadquartersBranchId(admin, device.company_id)
+      : null;
   if (deviceError || !device || !grantMatchesAssignment(device, {
     device_id: input.deviceId, assignment_version: input.assignmentVersion, company_id: input.companyId,
     portal_target_id: input.portalTargetId, portal_target_kind: input.portalTargetKind,
-  })) throw new Error("O vínculo da RB mudou ou não está liberado. Reconecte à rede.");
+  }, Date.now(), hqBranchId)) throw new Error("O vínculo da RB mudou ou não está liberado. Reconecte à rede.");
   const safeLoginUrl = safeHotspotLoginUrl(input.loginUrl);
   if (!safeLoginUrl) throw new Error("Não foi possível confirmar o endereço local do HotSpot.");
 
@@ -320,7 +328,14 @@ export async function authorizeHotspotAccess(
     .maybeSingle();
   if (error || !data) return null;
   const { data: device, error: deviceError } = await (admin as any).from("hotspot_devices").select("*").eq("router_identity", input.routerIdentity).maybeSingle();
-  if (deviceError || !device || !grantMatchesAssignment(device, data)) return null;
+  // RB sem filial vinculada: retentar com a sede quando o grant é de filial
+  // (só nesse caso há query extra — o caminho gratuito segue idêntico).
+  let grantMatches = !!device && grantMatchesAssignment(device, data);
+  if (!grantMatches && device && !device.branch_id && data.portal_target_kind === "branch") {
+    const hqBranchId = await getHeadquartersBranchId(admin, device.company_id);
+    grantMatches = grantMatchesAssignment(device, data, Date.now(), hqBranchId);
+  }
+  if (deviceError || !device || !grantMatches) return null;
   // Some RouterOS/RADIUS setups omit Calling-Station-Id or format it
   // differently. The grant username is random, short-lived, and single-use;
   // accept a missing MAC while still rejecting a verifiable mismatch.
