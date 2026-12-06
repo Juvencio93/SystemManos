@@ -347,6 +347,25 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     return () => window.clearInterval(timer);
   }, [view, pollTxid, refreshStatus]);
 
+  // Volta do app do banco: o iOS suspende os timers da página enquanto o
+  // cliente paga fora dela, então o polling para — ao voltar, verifica na
+  // hora (force) em vez de esperar o próximo ciclo. Sem isso, o pagamento
+  // confirmado lá fora nunca vira tela de sucesso aqui.
+  useEffect(() => {
+    if ((view !== "qr" && view !== "waiting") || !pollTxid) return;
+    const onReturn = () => {
+      if (document.visibilityState === "visible") {
+        void refreshStatus(pollTxid, true);
+      }
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("focus", onReturn);
+    return () => {
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("focus", onReturn);
+    };
+  }, [view, pollTxid, refreshStatus]);
+
   // QR expirado → volta aos planos com mensagem leiga.
   useEffect(() => {
     if ((view !== "qr" && view !== "waiting") || !qr) return;
@@ -403,7 +422,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       return;
     }
     // Logout → login local na RB (trava 1): derruba a sessão de cortesia
-    // 256k e abre a sessão cheia. O retorno cativo reconecta sozinho.
+    // 512k e abre a sessão cheia. O retorno cativo reconecta sozinho.
     window.location.replace(logoutUrl);
   }, [loginOnlyUrl]);
 
@@ -493,7 +512,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     }
     // A cortesia ativa SÓ no clique de copiar (§3.2): concede o grant e
     // leva o navegador ao login da RB, que abre a internet estrangulada
-    // (256k) para pagar — e volta ao portal (?pix=txid) com o QR em aguardo.
+    // (512k) para pagar — e volta ao portal (?pix=txid) com o QR em aguardo.
     if (grace || grantingGrace) return;
     if (!mac) return;
     setGrantingGrace(true);

@@ -181,7 +181,7 @@ function makeFakeAdmin(overrides: {
 }
 
 describe("authorizeHotspotAccess — grant pago de RB sem filial", () => {
-  it("cortesia com alvo 'company' autoriza 300 s a 256k (modo pago da sede)", async () => {
+  it("cortesia com alvo 'company' autoriza 300 s a 512k (modo pago da sede)", async () => {
     const admin = makeFakeAdmin();
     const reply = await authorizeHotspotAccess(admin, {
       username: `mt_${"a".repeat(32)}`,
@@ -191,8 +191,8 @@ describe("authorizeHotspotAccess — grant pago de RB sem filial", () => {
     expect(reply).not.toBeNull();
     expect(reply?.sessionTimeoutSeconds).toBe(300);
     expect(reply?.idleTimeoutSeconds).toBe(15);
-    expect(reply?.downloadKbps).toBe(256);
-    expect(reply?.uploadKbps).toBe(256);
+    expect(reply?.downloadKbps).toBe(512);
+    expect(reply?.uploadKbps).toBe(512);
   });
 
   it("grant de filial que não é a sede é negado", async () => {

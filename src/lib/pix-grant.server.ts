@@ -8,7 +8,7 @@
  *   máx. 2 não pagas/24h por MAC; circuit breaker por filial (padrão
  *   25/h) com backoff 5 → 2 min acima do limiar (padrão 5 não pagas em
  *   10 min). A cortesia é um grant `pix_grace` (Session-Timeout 300/120,
- *   Idle-Timeout 15, 256k/256k) — a decisão RADIUS está em
+ *   Idle-Timeout 15, 512k/512k) — a decisão RADIUS está em
  *   `pix-radius.server.ts`.
  * - Passe pago: `grant-paid` emite o grant `pix_paid` (TTL de credencial
  *   de 10 min, reemitido a cada login; a sessão é fatiada em 2 h).
