@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { resolvePaidMode, type PaidModeSchedule } from "./pix-paid-mode";
+import {
+  nextFreeAt,
+  resolvePaidMode,
+  type PaidModeSchedule,
+} from "./pix-paid-mode";
 
 // 2026-12-07 é uma segunda-feira. Dezembro no Brasil é UTC-3 (sem DST):
 // 12:00Z = 09:00 em America/Sao_Paulo; 20:00Z = 17:00; 10:00Z = 07:00.
@@ -246,5 +250,72 @@ describe("resolvePaidMode", () => {
         }),
       ).toBe("gratis");
     });
+  });
+});
+
+describe("nextFreeAt (item 13/M17)", () => {
+  // Agenda do Boteco: seg–sex e dom 08:00–18:00, sáb 08:00–13:00.
+  const BOTECO: PaidModeSchedule = {
+    sun: { open: "08:00", close: "18:00" },
+    mon: { open: "08:00", close: "18:00" },
+    tue: { open: "08:00", close: "18:00" },
+    wed: { open: "08:00", close: "18:00" },
+    thu: { open: "08:00", close: "18:00" },
+    fri: { open: "08:00", close: "18:00" },
+    sat: { open: "08:00", close: "13:00" },
+  };
+  const base = { manualOverride: false, autoSchedule: BOTECO, timezone: "America/Sao_Paulo" };
+
+  it("domingo 07:55 → abre às 08:00 do mesmo dia", () => {
+    expect(nextFreeAt({ ...base, now: new Date("2026-12-06T10:55:00Z") })).toEqual(
+      new Date("2026-12-06T11:00:00Z"),
+    );
+  });
+
+  it("domingo 18:30 → abre segunda às 08:00", () => {
+    expect(nextFreeAt({ ...base, now: new Date("2026-12-06T21:30:00Z") })).toEqual(
+      new Date("2026-12-07T11:00:00Z"),
+    );
+  });
+
+  it("sábado 13:30 → abre domingo às 08:00", () => {
+    expect(nextFreeAt({ ...base, now: new Date("2026-12-05T16:30:00Z") })).toEqual(
+      new Date("2026-12-06T11:00:00Z"),
+    );
+  });
+
+  it("exatamente na abertura (08:00) → vale a próxima, não a atual", () => {
+    expect(nextFreeAt({ ...base, now: new Date("2026-12-06T11:00:00Z") })).toEqual(
+      new Date("2026-12-07T11:00:00Z"),
+    );
+  });
+
+  it("override manual → null (o grátis nunca volta sozinho)", () => {
+    expect(
+      nextFreeAt({ ...base, manualOverride: true, now: new Date("2026-12-06T21:30:00Z") }),
+    ).toBeNull();
+  });
+
+  it("sem agenda → null", () => {
+    expect(
+      nextFreeAt({ manualOverride: false, autoSchedule: null, now: new Date("2026-12-06T21:30:00Z") }),
+    ).toBeNull();
+  });
+
+  it("janela com virada de dia (sex 18:00–02:00)", () => {
+    const overnight: PaidModeSchedule = {
+      fri: { open: "18:00", close: "02:00" },
+      sat: { open: "08:00", close: "13:00" },
+      sun: { open: "08:00", close: "18:00" },
+    };
+    const input = { manualOverride: false, autoSchedule: overnight, timezone: "America/Sao_Paulo" };
+    // Sexta 17:00 → abre às 18:00 do mesmo dia.
+    expect(nextFreeAt({ ...input, now: new Date("2026-12-04T20:00:00Z") })).toEqual(
+      new Date("2026-12-04T21:00:00Z"),
+    );
+    // Sábado 01:00 (dentro da madrugada de sexta) → próxima abertura é sábado 08:00.
+    expect(nextFreeAt({ ...input, now: new Date("2026-12-05T04:00:00Z") })).toEqual(
+      new Date("2026-12-05T11:00:00Z"),
+    );
   });
 });

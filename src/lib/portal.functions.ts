@@ -18,7 +18,8 @@ import {
   type HotspotLogin,
 } from "@/lib/hotspot-access.server";
 import { normalizeUrl } from "@/lib/url-utils";
-import { getPortalPixMode, type PaidModeSource } from "@/lib/pix-radius.server";
+import { getPortalPixMode, assertFreePortalMode, type PaidModeSource } from "@/lib/pix-radius.server";
+import { nextFreeAt as computeNextFreeAt } from "@/lib/pix-paid-mode";
 import {
   findActivePixPassForMac,
   findRecentPendingPixPassForMac,
@@ -47,6 +48,14 @@ export type PaidPortalData = {
    * funcionamento" quando é "auto" — no manual a frase seria mentira.
    */
   paidSource: PaidModeSource;
+  /**
+   * Item 13/M17 — próxima abertura do Wi-Fi grátis (ISO) e o horário
+   * dela no fuso da filial ("08:00"). Só no modo pago automático — no
+   * manual o grátis nunca volta sozinho e no grátis não faz sentido.
+   * A tela de planos avisa "vale a pena esperar?" quando faltar < 30 min.
+   */
+  nextFreeAt: string | null;
+  nextFreeLabel: string | null;
   /** Só os planos ativos da filial (na tela de compra não aparece inativo). */
   plans: PaidPortalPlan[];
   /** Modo pago sem plano ativo: o portal pago informa "vendas pausadas". */
@@ -75,6 +84,8 @@ const EMPTY_PAID_DATA: PaidPortalData = {
   mode: "gratis",
   branchId: null,
   paidSource: null,
+  nextFreeAt: null,
+  nextFreeLabel: null,
   plans: [],
   salesPaused: false,
   hotspot: { mac: null, loginOnlyUrl: null, handoffId: null, captiveReturn: false },
@@ -148,9 +159,31 @@ async function getPaidPortalData(
     captiveReturn: Boolean(handoff),
   };
 
-  const { mode, branchId, paidSource } = await getPortalPixMode(admin, target, now);
+  const { mode, branchId, paidSource, config } = await getPortalPixMode(admin, target, now);
   if (!branchId || mode !== "pago") {
     return { ...EMPTY_PAID_DATA, branchId, hotspot };
+  }
+
+  // Item 13/M17 — no automático, a próxima abertura do grátis. No manual
+  // o grátis nunca volta sozinho: null.
+  let nextFreeAt: string | null = null;
+  let nextFreeLabel: string | null = null;
+  if (paidSource === "auto" && config) {
+    const next = computeNextFreeAt({
+      manualOverride: config.manual_override,
+      autoSchedule: config.auto_schedule,
+      timezone: config.timezone ?? "America/Sao_Paulo",
+      now,
+    });
+    if (next) {
+      nextFreeAt = next.toISOString();
+      nextFreeLabel = new Intl.DateTimeFormat("pt-BR", {
+        timeZone: config.timezone ?? "America/Sao_Paulo",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).format(next);
+    }
   }
 
   const { data: plansData } = await admin
@@ -216,6 +249,8 @@ async function getPaidPortalData(
     mode: "pago",
     branchId,
     paidSource,
+    nextFreeAt,
+    nextFreeLabel,
     plans,
     salesPaused: plans.length === 0,
     hotspot,
@@ -300,6 +335,10 @@ export const submitPortalLead = createServerFn({ method: "POST" })
         "O Wi-Fi deste local está temporariamente suspenso. Fale com a equipe do estabelecimento.",
       );
     }
+
+    // Item 13/M19 — virada grátis→pago no meio do preenchimento: recusar
+    // com erro leigo em vez de emitir um grant que o RADIUS recusaria.
+    await assertFreePortalMode(supabaseAdmin, target);
 
     // Throttle public check-ins before any visitor, lead or connection writes.
     const request = getRequest();
