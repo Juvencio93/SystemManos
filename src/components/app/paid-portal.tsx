@@ -2,8 +2,8 @@
  * Caixa Extra v1 — portal pago (PR 3).
  *
  * Fluxo (§4 da spec): planos ativos → aviso LGPD → QR PIX (10 min) →
- * "Copiar código PIX" (só o clique ativa a cortesia de 3 min, com login
- * na RB para abrir a internet estrangulada) → polling a cada 4 s +
+ * "Gerar código PIX" (a cortesia de 3 min libera JÁ ao gerar, com login
+ * na RB para abrir a internet) → "Copiar código PIX" (tentativa de novo) → polling a cada 4 s +
  * "Já paguei, verificar agora" → sucesso (tempo restante + código de
  * resgate) → logout → login local na RB (trava 1).
  *
@@ -469,6 +469,54 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     }
   }
 
+  /**
+   * Cortesia (3 min a 2M): concede o grant e leva o navegador ao login da
+   * RB, que abre a internet para pagar — e volta ao portal (?pix=txid) com
+   * o QR em aguardo. Ordem dele (06/12): a cortesia libera JÁ ao gerar o
+   * código PIX, não só ao copiar. O botão de copiar continua chamando como
+   * tentativa de novo (o servidor retoma o grant ativo e reabre o login).
+   * Retorna true quando navegou ao login da RB.
+   */
+  async function requestGrace(txid: string, source: "generate" | "copy"): Promise<boolean> {
+    if (grace || grantingGrace) return true;
+    if (!mac) return false;
+    setGrantingGrace(true);
+    try {
+      const res = await postJson("/api/pix-pass/grant-grace", {
+        txid,
+        macAddress: mac,
+        ...(handoffId ? { handoff: handoffId } : {}),
+      });
+      if (!res.ok) {
+        // Sem cortesia, o QR continua valendo: paga por 4G ou outro celular.
+        toast.error(
+          source === "generate"
+            ? "O código PIX está pronto, mas a internet de 3 minutos não liberou agora — toque em “Copiar código PIX” para tentar de novo."
+            : res.error ?? "A cortesia não foi liberada agora — você ainda pode pagar com outro celular ou pelo 4G.",
+        );
+        return false;
+      }
+      setGrace({
+        active: true,
+        sessionSeconds: res.data.sessionSeconds ?? 180,
+        grantedAtMs: Date.now(),
+      });
+      const loginUrl = buildRouterLoginUrl(res.data.loginUrl, {
+        username: res.data.username,
+        password: res.data.password,
+        destination: `${window.location.origin}/portal/${encodeURIComponent(slug)}?pix=${encodeURIComponent(txid)}`,
+      });
+      if (!loginUrl) {
+        toast.error("Cortesia liberada, mas não consegui abrir a rede. Desligue e ligue o Wi-Fi.");
+        return false;
+      }
+      window.location.replace(loginUrl);
+      return true;
+    } finally {
+      setGrantingGrace(false);
+    }
+  }
+
   async function createCharge(plan: PaidPortalPlan) {
     if (!mac) {
       toast.error("Para comprar, conecte-se ao Wi-Fi do local e abra o portal novamente.");
@@ -503,6 +551,10 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       } catch {
         // Sem armazenamento: o QR não é restaurado no retorno da cortesia.
       }
+      // Ordem dele (06/12): a cortesia libera JÁ ao gerar o código — a
+      // internet de 3 minutos abre na hora para pagar no app do banco.
+      // Se falhar, o QR continua valendo e o copiar tenta de novo.
+      await requestGrace(nextQr.txid, "generate");
     } finally {
       setCreating(false);
     }
@@ -517,41 +569,10 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     } else {
       toast.error("Não consegui copiar — selecione o código e copie manualmente.");
     }
-    // A cortesia ativa SÓ no clique de copiar (§3.2): concede o grant e
-    // leva o navegador ao login da RB, que abre a internet estrangulada
-    // (2M) para pagar — e volta ao portal (?pix=txid) com o QR em aguardo.
-    if (grace || grantingGrace) return;
+    // A cortesia já libera ao gerar o código; o copiar é a tentativa de
+    // novo (retoma o grant ativo no servidor e reabre o login da RB).
     if (!mac) return;
-    setGrantingGrace(true);
-    try {
-      const res = await postJson("/api/pix-pass/grant-grace", {
-        txid: qr.txid,
-        macAddress: mac,
-        ...(handoffId ? { handoff: handoffId } : {}),
-      });
-      if (!res.ok) {
-        // Sem cortesia, o QR continua valendo: paga por 4G ou outro celular.
-        toast.error(res.error ?? "A cortesia não foi liberada agora — você ainda pode pagar com outro celular ou pelo 4G.");
-        return;
-      }
-      setGrace({
-        active: true,
-        sessionSeconds: res.data.sessionSeconds ?? 300,
-        grantedAtMs: Date.now(),
-      });
-      const loginUrl = buildRouterLoginUrl(res.data.loginUrl, {
-        username: res.data.username,
-        password: res.data.password,
-        destination: `${window.location.origin}/portal/${encodeURIComponent(slug)}?pix=${encodeURIComponent(qr.txid)}`,
-      });
-      if (!loginUrl) {
-        toast.error("Cortesia liberada, mas não consegui abrir a rede. Desligue e ligue o Wi-Fi.");
-        return;
-      }
-      window.location.replace(loginUrl);
-    } finally {
-      setGrantingGrace(false);
-    }
+    await requestGrace(qr.txid, "copy");
   }
 
   async function verifyNow() {
@@ -680,7 +701,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                     Escolha um plano e pague com PIX. Sem cadastro, sem aplicativo.
                   </p>
                   <p className="text-sm text-[color:var(--portal-muted)]">
-                    Ao copiar o código PIX, liberamos 3 minutos de internet para você pagar no
+                    Ao gerar o código PIX, liberamos 3 minutos de internet para você pagar no
                     app do banco.
                   </p>
                   {/* Só no automático a cobrança é só fora do horário de
@@ -829,13 +850,13 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                     )}
                   </Button>
                   <p className="text-xs leading-relaxed text-[color:var(--portal-muted)]">
-                    Copie o código para pagar no app do banco. Ao copiar, liberamos 3 minutos de
-                    internet para você pagar — depois o QR continua valendo até expirar.
+                    A internet de 3 minutos já está liberada para você pagar no app do banco —
+                    depois o QR continua valendo até expirar.
                   </p>
                   <div className="space-y-1 text-left text-xs leading-relaxed text-[color:var(--portal-muted)]">
                     <p>
                       <span className="font-semibold text-[color:var(--portal-text)]">1.</span>{" "}
-                      Pague no app do banco com o código copiado.
+                      Você já está com internet liberada — pague no app do banco com o código copiado.
                     </p>
                     <p>
                       <span className="font-semibold text-[color:var(--portal-text)]">2.</span>{" "}
