@@ -190,7 +190,7 @@ describe("authorizeHotspotAccess — grant pago de RB sem filial", () => {
     });
     expect(reply).not.toBeNull();
     expect(reply?.sessionTimeoutSeconds).toBe(180);
-    expect(reply?.idleTimeoutSeconds).toBe(15);
+    expect(reply?.idleTimeoutSeconds).toBe(60);
     expect(reply?.downloadKbps).toBe(2048);
     expect(reply?.uploadKbps).toBe(2048);
   });

@@ -107,15 +107,23 @@ export const Route = createFileRoute("/api/pix-pass/status")({
           // do passe (o handoff vem do portal cativo da RB; sem ele, o
           // chamador pode ser qualquer um com o txid).
           let includeRescueCode = false;
+          let includePixPayload = false;
           const handoffParam = url.searchParams.get("handoff");
-          if (handoffParam && pass.status === "paid") {
+          if (handoffParam) {
             const handoff = await loadPixHandoff(admin, handoffParam);
             const handoffMac = normalizePixMac(handoff?.mac_address ?? undefined);
             const passMac = normalizePixMac(pass.mac_address ?? undefined);
-            includeRescueCode = Boolean(handoffMac && passMac && handoffMac === passMac);
+            const linked = Boolean(handoffMac && passMac && handoffMac === passMac);
+            // O código de resgate só existe depois de pago; o QR só faz
+            // sentido enquanto pendente (Fase 2, M14: "Mostrar meu QR
+            // novamente" da tela de aguardo).
+            includeRescueCode = linked && pass.status === "paid";
+            includePixPayload = linked && pass.status === "pending";
           }
 
-          return jsonOk(toPublicPixPassStatus(pass, new Date(), { includeRescueCode }));
+          return jsonOk(
+            toPublicPixPassStatus(pass, new Date(), { includeRescueCode, includePixPayload }),
+          );
         } catch (error) {
           console.error("[pix-pass/status] critical error:", error);
           return jsonError(PIX_PASS_LEIGO_ERRORS.unavailable, 500);

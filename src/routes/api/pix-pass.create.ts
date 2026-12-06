@@ -16,12 +16,16 @@ import {
   PIX_PASS_QR_MINUTES,
 } from "@/lib/pix-pass.server";
 import { getPixPspAdapter, isPixPspProvider, lynxPixModeFromKey } from "@/lib/pix-psp";
+import { validatePixCreateHandoff } from "@/lib/pix-grant.server";
 
 const createBodySchema = z.object({
   branchId: z.string().uuid(),
   planId: z.string().uuid(),
   macAddress: z.string().min(1),
   deviceType: z.string().max(40).optional(),
+  // Fase 2 (auditoria A8): o portal manda o handoff cativo; com ele
+  // expirado, a cobrança nem é gerada (a cortesia falharia depois).
+  handoff: z.string().min(1).max(200).optional(),
 });
 
 function jsonError(message: string, status: number, extraHeaders?: HeadersInit) {
@@ -196,6 +200,14 @@ export const Route = createFileRoute("/api/pix-pass/create")({
 
           const txid = generatePixTxid(branchId);
           const qrExpiresAt = new Date(Date.now() + PIX_PASS_QR_MINUTES * 60 * 1000);
+
+          // Fase 2 (auditoria A8): handoff expirado → nem gera a cobrança.
+          // Fica DEPOIS do reuso (um QR vivo devolvido não é cobrança nova)
+          // e ANTES da chamada ao PSP (nada de cobrar para depois travar).
+          const handoffCheck = await validatePixCreateHandoff(admin, parsed.data.handoff);
+          if (!handoffCheck.ok) {
+            return jsonError(handoffCheck.message, 410);
+          }
 
           let charge;
           try {

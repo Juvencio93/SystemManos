@@ -65,6 +65,9 @@ export const PIX_PASS_LEIGO_ERRORS = {
   tooManyAttempts: "Muitas tentativas. Aguarde um minuto e tente novamente.",
   pollTooFast: "Aguarde um instante e tente de novo.",
   unavailable: "Sistema indisponível no momento. Tente de novo em instantes.",
+  // Fase 2 (auditoria A8): a sessão do portal cativo expirou (handoff de
+  // 10 min) — só um Wi-Fi novo devolve o portal com handoff fresco.
+  handoffExpired: "Sua sessão do portal expirou — desligue e ligue o Wi-Fi e abra o portal de novo.",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -327,12 +330,20 @@ export type PublicPixPassStatus = {
    * código. Sem `includeRescueCode`, devolve null.
    */
   rescueCode: string | null;
+  /**
+   * Código PIX + imagem do QR — só enquanto `pending` E só quando o
+   * chamador provar vínculo com o passe (Fase 2, M14): é o botão
+   * "Mostrar meu QR novamente" da tela de aguardo, quando o QR não foi
+   * restaurado da sessionStorage. Sem `includePixPayload`, devolve null.
+   */
+  pixPayload: string | null;
+  pixQrImage: string | null;
 };
 
 export function toPublicPixPassStatus(
   pass: PixPassRow,
   now: Date = new Date(),
-  opts?: { includeRescueCode?: boolean },
+  opts?: { includeRescueCode?: boolean; includePixPayload?: boolean },
 ): PublicPixPassStatus {
   const nowMs = now.getTime();
   const qrExpiresMs = pass.qr_expires_at ? Date.parse(pass.qr_expires_at) : NaN;
@@ -354,6 +365,10 @@ export function toPublicPixPassStatus(
     expiresAt: pass.expires_at,
     rescueCode:
       pass.status === "paid" && opts?.includeRescueCode ? pass.rescue_code : null,
+    pixPayload:
+      pass.status === "pending" && opts?.includePixPayload ? pass.pix_payload : null,
+    pixQrImage:
+      pass.status === "pending" && opts?.includePixPayload ? pass.pix_qr_image : null,
   };
 }
 
