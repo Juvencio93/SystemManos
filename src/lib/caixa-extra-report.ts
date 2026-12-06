@@ -157,6 +157,32 @@ function localParts(timeMs: number, timezone: string): { date: string; hour: num
   }
 }
 
+/**
+ * Marcas do eixo Y do gráfico de receita (em centavos), a partir do maior
+ * valor real vendido — nunca uma escala fixa. O eixo cresce com as vendas
+ * do cliente: com R$ 4,00 de máximo, as marcas são R$ 0 / R$ 2 / R$ 4;
+ * com R$ 87,00, R$ 0 / R$ 50 / R$ 100. No máximo 4 marcas.
+ */
+export function salesAxisTicks(maxCents: number): number[] {
+  if (maxCents <= 0) return [0];
+  const rawStep = maxCents / 3;
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const normalized = rawStep / magnitude;
+  const step =
+    (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10) * magnitude;
+  const ticks: number[] = [];
+  for (let value = 0; value <= maxCents; value += step) ticks.push(Math.round(value));
+  const last = ticks[ticks.length - 1] ?? 0;
+  if (last < maxCents) ticks.push(Math.round(Math.ceil(maxCents / step) * step));
+  return ticks;
+}
+
+/** Marcas do eixo Y do gráfico por hora (contagem de vendas, inteiros). */
+export function countAxisTicks(maxSales: number): number[] {
+  if (maxSales <= 0) return [0];
+  return Array.from({ length: maxSales + 1 }, (_, i) => i);
+}
+
 export function summarizeCaixaExtraSalesReport(input: CaixaExtraReportInput): CaixaExtraReport {
   const now = input.now ?? new Date();
   const timezone = input.timezone ?? "America/Sao_Paulo";

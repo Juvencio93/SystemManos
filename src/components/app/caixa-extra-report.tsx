@@ -14,6 +14,7 @@ import {
   BarChart,
   CartesianGrid,
   Cell,
+  LabelList,
   ResponsiveContainer,
   Tooltip as ReTooltip,
   XAxis,
@@ -22,6 +23,7 @@ import {
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { listCaixaExtraSalesReport } from "@/lib/caixa-extra.functions";
+import { countAxisTicks, salesAxisTicks } from "@/lib/caixa-extra-report";
 
 function formatBRL(cents: number) {
   return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -99,7 +101,10 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
   }
 
   const hasSales = report.sales30d > 0;
-  const maxDaily = Math.max(1, ...report.dailySeries.map((day) => day.revenueCents));
+  const maxDaily = Math.max(0, ...report.dailySeries.map((day) => day.revenueCents));
+  const dailyTicks = salesAxisTicks(maxDaily);
+  const dailyDomainMax = dailyTicks[dailyTicks.length - 1] ?? 0;
+  const maxHourlySales = Math.max(0, ...report.hourlySeries.map((bucket) => bucket.sales));
   const dailyData = report.dailySeries.map((day) => ({
     ...day,
     fill: day.revenueCents === maxDaily && day.revenueCents > 0 ? "#10b981" : "#10b98199",
@@ -112,7 +117,7 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
             <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-300">
               <Banknote className="size-4" /> Vendido hoje
             </p>
-            <p className="font-display mt-1 text-3xl font-black tracking-tight text-emerald-300">
+            <p className="font-display mt-1 text-3xl font-black tracking-tight text-[#00e676]">
               {formatBRL(report.revenueTodayCents)}
             </p>
             <p className="text-xs text-muted-foreground">
@@ -181,14 +186,24 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
                 tick={{ fill: "#9BA8AB", fontSize: 11 }}
                 tickLine={false}
                 axisLine={false}
+                ticks={dailyTicks}
+                domain={[0, Math.max(dailyDomainMax, 1)]}
                 tickFormatter={(value: number) => `R$ ${(value / 100).toFixed(0)}`}
                 allowDecimals={false}
               />
               <ReTooltip content={<SalesTooltip />} />
-              <Bar dataKey="revenueCents" name="revenueCents" radius={[6, 6, 0, 0]} barSize={36} animationDuration={700}>
+              <Bar dataKey="revenueCents" name="revenueCents" radius={[6, 6, 0, 0]} barSize={40} animationDuration={700}>
                 {dailyData.map((day) => (
                   <Cell key={day.date} fill={day.fill} />
                 ))}
+                <LabelList
+                  dataKey="revenueCents"
+                  position="top"
+                  formatter={(value: unknown) =>
+                    typeof value === "number" && value ? formatBRL(value) : ""
+                  }
+                  style={{ fill: "#e2e8f0", fontSize: 12, fontWeight: 700 }}
+                />
               </Bar>
             </BarChart>
           </ResponsiveContainer>
@@ -221,13 +236,23 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
                   tick={{ fill: "#9BA8AB", fontSize: 10 }}
                   tickLine={false}
                   axisLine={false}
+                  ticks={countAxisTicks(maxHourlySales)}
+                  domain={[0, Math.max(maxHourlySales, 1)]}
                   allowDecimals={false}
                 />
                 <ReTooltip
                   content={<SalesTooltip />}
                   labelFormatter={(label) => formatPeakHour(Number(label))}
                 />
-                <Bar dataKey="sales" name="sales" radius={[4, 4, 0, 0]} barSize={10} animationDuration={700}>
+                <Bar dataKey="sales" name="sales" radius={[4, 4, 0, 0]} barSize={12} animationDuration={700}>
+                  <LabelList
+                    dataKey="sales"
+                    position="top"
+                    formatter={(value: unknown) =>
+                      typeof value === "number" && value ? String(value) : ""
+                    }
+                    style={{ fill: "#e2e8f0", fontSize: 11, fontWeight: 700 }}
+                  />
                   {report.hourlySeries.map((bucket) => (
                     <Cell
                       key={bucket.hour}

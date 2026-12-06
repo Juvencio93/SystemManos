@@ -7,7 +7,11 @@
 
 import { describe, expect, it } from "vitest";
 
-import { summarizeCaixaExtraSalesReport } from "./caixa-extra-report";
+import {
+  countAxisTicks,
+  salesAxisTicks,
+  summarizeCaixaExtraSalesReport,
+} from "./caixa-extra-report";
 
 // 06/12/2026 12:00 em São Paulo = 15:00 UTC.
 const NOW = new Date("2026-12-06T15:00:00.000Z");
@@ -119,6 +123,23 @@ describe("summarizeCaixaExtraSalesReport", () => {
     expect(report.hourlySeries).toHaveLength(24);
     expect(report.hourlySeries.every((bucket) => bucket.sales === 0)).toBe(true);
     expect(report.recentSales).toHaveLength(0);
+  });
+
+  it("eixo de receita: marcas a partir do maior valor vendido", () => {
+    // Hoje o cliente vendeu no máximo R$ 4,00: R$ 0 / R$ 2 / R$ 4 — nada de
+    // R$ 0/1/2/3/4.
+    expect(salesAxisTicks(400)).toEqual([0, 200, 400]);
+    // Com R$ 87,00 de máximo, o eixo vira R$ 0 / R$ 50 / R$ 100.
+    expect(salesAxisTicks(8700)).toEqual([0, 5000, 10000]);
+    // Com R$ 600,00: R$ 0 / R$ 200 / R$ 400 / R$ 600.
+    expect(salesAxisTicks(60000)).toEqual([0, 20000, 40000, 60000]);
+    expect(salesAxisTicks(0)).toEqual([0]);
+  });
+
+  it("eixo de contagem: inteiros de 0 até o máximo", () => {
+    expect(countAxisTicks(0)).toEqual([0]);
+    expect(countAxisTicks(1)).toEqual([0, 1]);
+    expect(countAxisTicks(3)).toEqual([0, 1, 2, 3]);
   });
 
   it("desempata o pico por receita e depois pela hora mais cedo", () => {
