@@ -4,8 +4,9 @@
  * Base: ARQUITETURA.md §3.2 (cortesia), §5.1 (grant-grace/redeem),
  * §8.4 (anti-abuso, duas camadas) e §14 travas 1, 3 e 5.
  *
- * - Cortesia: só no clique de "Copiar código PIX". 1 ativa por vez,
- *   máx. 2 não pagas/24h por MAC; circuit breaker por filial (padrão
+ * - Cortesia: só no clique de "Copiar código PIX". 1 ativa por vez
+ *   (retomada na recompra, mesmo de outro passe); máx. 3 não pagas/1h
+ *   por MAC; circuit breaker por filial (padrão
  *   25/h) com backoff 5 → 2 min acima do limiar (padrão 5 não pagas em
  *   10 min). A cortesia é um grant `pix_grace` (Session-Timeout 300/120,
  *   Idle-Timeout 15, 512k/512k) — a decisão RADIUS está em
@@ -43,8 +44,8 @@ import {
 } from "./hotspot-access.server";
 import { normalizeRescueCode } from "./pix-portal";
 
-export const PIX_GRACE_MAX_UNPAID_PER_MAC_24H = 2;
-export const PIX_GRACE_LIMIT_WINDOW_HOURS = 24;
+export const PIX_GRACE_MAX_UNPAID_PER_MAC_1H = 3;
+export const PIX_GRACE_LIMIT_WINDOW_MINUTES = 60;
 export const PIX_GRACE_BRANCH_WINDOW_MINUTES = 60;
 export const PIX_GRACE_BACKOFF_WINDOW_MINUTES = 10;
 export const PIX_GRACE_DEFAULT_CIRCUIT_BREAKER_PER_HOUR = 25;
@@ -208,6 +209,30 @@ export async function findActivePixGrantForPass(
   );
 }
 
+/**
+ * Cortesia ativa do MAC em QUALQUER passe (retomada na recompra): o
+ * cliente desconectou e reconectou dentro da janela da cortesia e gerou
+ * um novo código — devolve o grant ativo em vez de gastar uma nova
+ * concessão e de bater no limite por MAC.
+ */
+export async function findActivePixGraceGrantForMac(
+  admin: any,
+  mac: string,
+): Promise<PixGrantRow | null> {
+  const { data, error } = await admin
+    .from("hotspot_access_grants")
+    .select("id, username, mac_address, grant_kind, pending_checkin, expires_at, revoked_at")
+    .eq("mac_address", mac)
+    .eq("grant_kind", "pix_grace")
+    .is("revoked_at", null)
+    .gt("expires_at", new Date().toISOString());
+  if (error || !Array.isArray(data)) return null;
+  const rows = [...(data as PixGrantRow[])].sort((a, b) =>
+    String(a.expires_at ?? "").localeCompare(String(b.expires_at ?? "")),
+  );
+  return rows[rows.length - 1] ?? null;
+}
+
 /** Revoga imediatamente os grants de cortesia/pago do MAC antigo. */
 export async function revokePixGrantsForPass(
   admin: any,
@@ -299,10 +324,38 @@ export async function grantPixGrace(
     };
   }
 
-  // Camada 1: máx. 2 cortesias não pagas / 24h por MAC.
-  const since24h = new Date(now.getTime() - PIX_GRACE_LIMIT_WINDOW_HOURS * 60 * 60 * 1000).toISOString();
-  const unpaidForMac = await countUnpaidGracesForMac(admin, effectiveMac, since24h);
-  if (unpaidForMac >= PIX_GRACE_MAX_UNPAID_PER_MAC_24H) {
+  // Recompra durante a cortesia: o MAC já tem uma cortesia ativa de OUTRO
+  // passe (desconectou e reconectou dentro dos 5 min) — retoma ela em vez
+  // de gastar uma nova concessão e de bater no limite por MAC.
+  const activeForMac = await findActivePixGraceGrantForMac(admin, effectiveMac);
+  if (activeForMac) {
+    const safeLoginUrl = safeHotspotLoginUrl(loginUrl);
+    if (!safeLoginUrl) {
+      return { outcome: "denied", reason: "no_login_url", message: PIX_GRANT_LEIGO_ERRORS.noHandoff };
+    }
+    return {
+      outcome: "granted",
+      alreadyGranted: true,
+      login: {
+        loginUrl: safeLoginUrl,
+        username: activeForMac.username,
+        password: hotspotPasswordForUsername(activeForMac.username),
+        destination: null,
+      },
+      sessionSeconds:
+        activeForMac.pending_checkin?.session_seconds ?? PIX_GRACE_SESSION_SECONDS,
+    };
+  }
+
+  // Camada 1: máx. 3 cortesias não pagas / 1h por MAC. Janela curta de
+  // propósito: a recompra do mesmo dia não pode ficar bloqueada 24h por
+  // duas tentativas sem pagar — o freio de abuso real é o circuit breaker
+  // por filial + o backoff (camada 2).
+  const sinceGraceWindow = new Date(
+    now.getTime() - PIX_GRACE_LIMIT_WINDOW_MINUTES * 60 * 1000,
+  ).toISOString();
+  const unpaidForMac = await countUnpaidGracesForMac(admin, effectiveMac, sinceGraceWindow);
+  if (unpaidForMac >= PIX_GRACE_MAX_UNPAID_PER_MAC_1H) {
     return { outcome: "denied", reason: "grace_mac_limit", message: PIX_GRANT_LEIGO_ERRORS.graceUnavailableMac };
   }
 

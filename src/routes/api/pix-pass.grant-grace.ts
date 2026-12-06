@@ -38,8 +38,9 @@ function jsonOk(body: unknown) {
  *
  * Corpo: { txid, macAddress, handoff? } — o handoff (cookie do portal
  * cativo) é obrigatório: dele vêm o device da RB e o link-login-only.
- * Anti-abuso (§8.4): 1 cortesia ativa por vez (replay idempotente), máx.
- * 2 não pagas/24h por MAC, circuit breaker por filial com backoff.
+ * Anti-abuso (§8.4): 1 cortesia ativa por vez (replay idempotente,
+ * inclusive de outro passe na recompra), máx. 3 não pagas/1h por MAC,
+ * circuit breaker por filial com backoff.
  * O QR continua valendo mesmo com a cortesia negada (paga por 4G/outro
  * celular). Erros sempre em linguagem leiga.
  */

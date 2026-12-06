@@ -285,17 +285,24 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     } catch {
       // Sem QR salvo: segue no aguardo sem a imagem.
     }
-    void refreshStatus(txid);
+    void refreshStatus(txid, false, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
 
+  // Última verificação (qualquer origem): a volta do app do banco dispara
+  // visibilitychange + focus quase juntos, e o polling de 4 s pode cair
+  // em cima — sem esse debounce o 2º pedido bate no rate limit (1 req/2 s)
+  // e o usuário via o toast "Aguarde um instante" sem ter feito nada.
+  const lastStatusCheckMs = useRef(0);
+
   const refreshStatus = useCallback(
-    async (txid: string, force = false): Promise<boolean> => {
+    async (txid: string, force = false, silent = false): Promise<boolean> => {
+      lastStatusCheckMs.current = Date.now();
       const res = await getJson(
         `/api/pix-pass/status?txid=${encodeURIComponent(txid)}${force ? "&force=1" : ""}`,
       );
       if (!res.ok) {
-        if (res.error) toast.error(res.error);
+        if (res.error && !silent) toast.error(res.error);
         return false;
       }
       const data = res.data as {
@@ -342,7 +349,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
   useEffect(() => {
     if ((view !== "qr" && view !== "waiting") || !pollTxid) return;
     const timer = window.setInterval(() => {
-      void refreshStatus(pollTxid);
+      void refreshStatus(pollTxid, false, true);
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [view, pollTxid, refreshStatus]);
@@ -354,9 +361,9 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
   useEffect(() => {
     if ((view !== "qr" && view !== "waiting") || !pollTxid) return;
     const onReturn = () => {
-      if (document.visibilityState === "visible") {
-        void refreshStatus(pollTxid, true);
-      }
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - lastStatusCheckMs.current < 3000) return;
+      void refreshStatus(pollTxid, true, true);
     };
     document.addEventListener("visibilitychange", onReturn);
     window.addEventListener("focus", onReturn);
@@ -672,6 +679,10 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                   <p className="text-sm text-[color:var(--portal-muted)]">
                     Escolha um plano e pague com PIX. Sem cadastro, sem aplicativo.
                   </p>
+                  <p className="text-sm text-[color:var(--portal-muted)]">
+                    Ao copiar o código PIX, liberamos 5 minutos de internet para você pagar no
+                    app do banco.
+                  </p>
                   {/* Só no automático a cobrança é só fora do horário de
                       funcionamento — no manual (pago 24h) a frase mentiria. */}
                   {paid.paidSource === "auto" ? (
@@ -821,6 +832,22 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                     Copie o código para pagar no app do banco. Ao copiar, liberamos 5 minutos de
                     internet para você pagar — depois o QR continua valendo até expirar.
                   </p>
+                  <div className="space-y-1 text-left text-xs leading-relaxed text-[color:var(--portal-muted)]">
+                    <p>
+                      <span className="font-semibold text-[color:var(--portal-text)]">1.</span>{" "}
+                      Pague no app do banco com o código copiado.
+                    </p>
+                    <p>
+                      <span className="font-semibold text-[color:var(--portal-text)]">2.</span>{" "}
+                      Depois de pagar, volte aqui: liberamos sozinho em alguns segundos. Se
+                      demorar, toque em &ldquo;Já paguei, verificar agora&rdquo;.
+                    </p>
+                    <p>
+                      <span className="font-semibold text-[color:var(--portal-text)]">3.</span>{" "}
+                      Quando o tempo acabar, o Wi-Fi desliga sozinho — conecte de novo e compre
+                      mais tempo.
+                    </p>
+                  </div>
                   {grace?.active && (
                     <p className="flex items-center justify-center gap-1.5 text-xs font-semibold text-[color:var(--portal-text)]">
                       <Clock3 className="size-3.5" />
@@ -869,7 +896,8 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                   </h2>
                   <p className="text-sm text-[color:var(--portal-muted)]">
                     O código PIX já está na sua área de transferência. Cole no app do banco para
-                    pagar
+                    pagar. Depois de pagar, volte aqui: liberamos sozinho em alguns segundos — se
+                    demorar, toque em &ldquo;Já paguei, verificar agora&rdquo;.
                     {waitingQrSecondsLeft !== null
                       ? ` — o código expira em ${formatSecondsLeft(waitingQrSecondsLeft)}`
                       : ""}
