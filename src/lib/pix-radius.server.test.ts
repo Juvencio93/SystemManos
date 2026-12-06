@@ -307,6 +307,7 @@ describe("getPortalPixMode — empresa usa a sede", () => {
     );
     expect(result.mode).toBe("pago");
     expect(result.branchId).toBe("branch-1");
+    expect(result.paidSource).toBe("manual");
   });
 
   it("empresa com sede paga → pago, com os planos da sede", async () => {
@@ -317,6 +318,39 @@ describe("getPortalPixMode — empresa usa a sede", () => {
     );
     expect(result.mode).toBe("pago");
     expect(result.branchId).toBe("branch-sede");
+    expect(result.paidSource).toBe("manual");
+  });
+
+  it("modo pago automático (fora do horário) → paidSource auto", async () => {
+    // NOW é segunda 09:00 BRT; a janela 18:00–23:00 não cobre — pago pela agenda.
+    const auto: BranchPixConfigForMode = {
+      ...sellable,
+      manual_override: false,
+      auto_schedule: { mon: { open: "18:00", close: "23:00" } },
+    };
+    const result = await getPortalPixMode(
+      portalFakeAdmin({ headquartersBranchId: "branch-sede", config: auto }),
+      { kind: "branch", id: "branch-1", companyId: "company-1" },
+      NOW,
+    );
+    expect(result.mode).toBe("pago");
+    expect(result.paidSource).toBe("auto");
+  });
+
+  it("modo grátis (dentro do horário) → paidSource null", async () => {
+    // NOW é segunda 09:00 BRT, dentro da janela 08:00–18:00 — grátis.
+    const auto: BranchPixConfigForMode = {
+      ...sellable,
+      manual_override: false,
+      auto_schedule: { mon: { open: "08:00", close: "18:00" } },
+    };
+    const result = await getPortalPixMode(
+      portalFakeAdmin({ headquartersBranchId: "branch-sede", config: auto }),
+      { kind: "branch", id: "branch-1", companyId: "company-1" },
+      NOW,
+    );
+    expect(result.mode).toBe("gratis");
+    expect(result.paidSource).toBeNull();
   });
 
   it("empresa sem sede → grátis", async () => {

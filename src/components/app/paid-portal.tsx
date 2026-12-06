@@ -653,6 +653,13 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                   <p className="text-sm text-[color:var(--portal-muted)]">
                     Escolha um plano e pague com PIX. Sem cadastro, sem aplicativo.
                   </p>
+                  {/* Só no automático a cobrança é só fora do horário de
+                      funcionamento — no manual (pago 24h) a frase mentiria. */}
+                  {paid.paidSource === "auto" ? (
+                    <p className="text-sm text-[color:var(--portal-muted)]">
+                      Wi-Fi grátis em horário de funcionamento.
+                    </p>
+                  ) : null}
                 </div>
 
                 {noMacBanner}

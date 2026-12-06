@@ -18,7 +18,7 @@ import {
   type HotspotLogin,
 } from "@/lib/hotspot-access.server";
 import { normalizeUrl } from "@/lib/url-utils";
-import { getPortalPixMode } from "@/lib/pix-radius.server";
+import { getPortalPixMode, type PaidModeSource } from "@/lib/pix-radius.server";
 import {
   findActivePixPassForMac,
   normalizePixMac,
@@ -38,6 +38,13 @@ export type PaidPortalPlan = {
 export type PaidPortalData = {
   mode: "gratis" | "pago";
   branchId: string | null;
+  /**
+   * Origem do modo pago: "manual" (dono ligou a cobrança — pago 24h) ou
+   * "auto" (agenda: pago fora do horário de funcionamento). null no
+   * grátis. O portal só mostra "Wi-Fi grátis em horário de
+   * funcionamento" quando é "auto" — no manual a frase seria mentira.
+   */
+  paidSource: PaidModeSource;
   /** Só os planos ativos da filial (na tela de compra não aparece inativo). */
   plans: PaidPortalPlan[];
   /** Modo pago sem plano ativo: o portal pago informa "vendas pausadas". */
@@ -65,6 +72,7 @@ export type PaidPortalData = {
 const EMPTY_PAID_DATA: PaidPortalData = {
   mode: "gratis",
   branchId: null,
+  paidSource: null,
   plans: [],
   salesPaused: false,
   hotspot: { mac: null, loginOnlyUrl: null, handoffId: null, captiveReturn: false },
@@ -131,7 +139,7 @@ async function getPaidPortalData(
     captiveReturn: Boolean(handoff),
   };
 
-  const { mode, branchId } = await getPortalPixMode(admin, target, now);
+  const { mode, branchId, paidSource } = await getPortalPixMode(admin, target, now);
   if (!branchId || mode !== "pago") {
     return { ...EMPTY_PAID_DATA, branchId, hotspot };
   }
@@ -173,6 +181,7 @@ async function getPaidPortalData(
   return {
     mode: "pago",
     branchId,
+    paidSource,
     plans,
     salesPaused: plans.length === 0,
     hotspot,

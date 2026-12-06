@@ -239,6 +239,27 @@ export async function getHeadquartersBranchId(
 }
 
 /**
+ * Origem do modo pago — diz ao portal por que a cobrança está ligada:
+ * - "manual": o dono ligou "Ativar cobrança agora" (pago 24h).
+ * - "auto": a agenda automática deixou pago fora do horário de funcionamento.
+ * - null: modo grátis (a origem não importa).
+ *
+ * A frase "Wi-Fi grátis em horário de funcionamento" só é verdadeira
+ * no automático — no manual ela mentiria para o cliente.
+ */
+export type PaidModeSource = "manual" | "auto" | null;
+
+/** Origem do modo pago a partir da config que decidiu: manual só quando
+    o override está ligado; pago sem override veio da agenda. */
+function paidSourceFor(
+  mode: PaidMode,
+  config: BranchPixConfigForMode | null,
+): PaidModeSource {
+  if (mode !== "pago") return null;
+  return config?.manual_override ? "manual" : "auto";
+}
+
+/**
  * Modo pago do alvo do portal (Caixa Extra) — resolvedor compartilhado
  * entre o portal e o RADIUS, para a decisão nunca divergir entre os
  * dois pontos.
@@ -252,18 +273,18 @@ export async function getPortalPixMode(
   admin: any,
   target: { kind: string; id: string; companyId: string },
   now: Date = new Date(),
-): Promise<{ mode: PaidMode; branchId: string | null; config: BranchPixConfigForMode | null }> {
+): Promise<{ mode: PaidMode; branchId: string | null; config: BranchPixConfigForMode | null; paidSource: PaidModeSource }> {
   if (target.kind === "branch") {
     const { mode, config } = await getBranchPixMode(admin, target.id, now);
-    return { mode, branchId: target.id, config };
+    return { mode, branchId: target.id, config, paidSource: paidSourceFor(mode, config) };
   }
   if (target.kind === "company") {
     const branchId = await getHeadquartersBranchId(admin, target.companyId);
-    if (!branchId) return { mode: "gratis", branchId: null, config: null };
+    if (!branchId) return { mode: "gratis", branchId: null, config: null, paidSource: null };
     const { mode, config } = await getBranchPixMode(admin, branchId, now);
-    return { mode, branchId, config };
+    return { mode, branchId, config, paidSource: paidSourceFor(mode, config) };
   }
-  return { mode: "gratis", branchId: null, config: null };
+  return { mode: "gratis", branchId: null, config: null, paidSource: null };
 }
 
 // ---------------------------------------------------------------------------
