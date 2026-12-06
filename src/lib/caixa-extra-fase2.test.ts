@@ -184,8 +184,8 @@ describe("Fase 2 (M20) — grantPixPaid sem handoff fala da sessão expirada", (
 });
 
 describe("Fase 2 (A9) — Idle-Timeout da cortesia", () => {
-  it("15 s → 60 s: no app do banco, 15 s parado é rotina", () => {
-    expect(PIX_GRACE_IDLE_TIMEOUT_SECONDS).toBe(60);
+  it("15 s → 60 s (Fase 2) → 180 s (fluxo prático): o idle não pode matar a cortesia no meio do pagamento", () => {
+    expect(PIX_GRACE_IDLE_TIMEOUT_SECONDS).toBe(180);
   });
 });
 
