@@ -13,7 +13,7 @@
  *  1. Sem config de PIX ativa, ou modo GRÁTIS → fluxo atual (lead).
  *  2. Modo PAGO + grant de cortesia válido → 300 s (ou 120 s em backoff,
  *     decidido na emissão do grant e gravado no pending_checkin),
- *     Idle-Timeout 15 s, 256k/256k (trava 1).
+ *     Idle-Timeout 15 s, 512k/512k (trava 1).
  *  3. Modo PAGO + passe `paid` ativo → Session-Timeout =
  *     min(segundos restantes, 7200) — fatiado em no máximo 2 h (trava 4) —,
  *     Idle-Timeout da filial, banda do snapshot do passe.
@@ -31,13 +31,13 @@
 import { resolvePaidMode, type PaidMode, type PaidModeSchedule } from "./pix-paid-mode";
 import { isPixPspProvider, type PixPspProvider } from "./pix-psp";
 
-/** Cortesia: 5 min, 256k/256k, Idle-Timeout 15 s (trava 1, §3.2/§6.2). */
+/** Cortesia: 5 min, 512k/512k, Idle-Timeout 15 s (trava 1, §3.2/§6.2). */
 export const PIX_GRACE_SESSION_SECONDS = 300;
 /** Backoff (trava 5, §8.4): em pico de cortesias não pagas, 5 min → 2 min. */
 export const PIX_GRACE_BACKOFF_SESSION_SECONDS = 120;
 export const PIX_GRACE_IDLE_TIMEOUT_SECONDS = 15;
-export const PIX_GRACE_DOWNLOAD_KBPS = 256;
-export const PIX_GRACE_UPLOAD_KBPS = 256;
+export const PIX_GRACE_DOWNLOAD_KBPS = 512;
+export const PIX_GRACE_UPLOAD_KBPS = 512;
 
 /** Fatiamento do Session-Timeout pago em no máximo 2 h (trava 4, §6.2). */
 export const PIX_PAID_MAX_SESSION_SECONDS = 7200;
