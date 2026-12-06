@@ -188,6 +188,7 @@ function activeConfig(overrides: Partial<BranchPixConfigRow> = {}): BranchPixCon
     // Token em claro: decryptSecret devolve como está (legado tolerado).
     access_token_encrypted: "token-teste",
     webhook_token_encrypted: "segredo-webhook",
+    lynxpix_webhook_secret_encrypted: null,
     pix_key: "chave@exemplo.com",
     status: "active",
     ...overrides,
@@ -309,17 +310,22 @@ describe("toPublicPixPassStatus", () => {
     expect(status.rescueCode).toBeNull();
   });
 
-  it("paid mostra tempo restante e o código de resgate", () => {
+  it("paid mostra tempo restante; o código só vem com vínculo (Fase 1, A2)", () => {
     const now = new Date("2026-12-05T12:00:00.000Z");
     const pass = pendingPass({
       status: "paid",
       expires_at: "2026-12-05T13:00:00.000Z",
       rescue_code: "K7M9P2X4",
     });
+    // Sem vínculo (só o txid), o código não volta — o txid está no QR e
+    // no histórico do navegador.
     const status = toPublicPixPassStatus(pass, now);
     expect(status.passSecondsLeft).toBe(3600);
     expect(status.qrSecondsLeft).toBe(0);
-    expect(status.rescueCode).toBe("K7M9P2X4");
+    expect(status.rescueCode).toBeNull();
+    // Com vínculo (handoff com o MAC do passe), o código volta.
+    const linked = toPublicPixPassStatus(pass, now, { includeRescueCode: true });
+    expect(linked.rescueCode).toBe("K7M9P2X4");
   });
 });
 

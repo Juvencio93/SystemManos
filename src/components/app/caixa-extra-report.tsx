@@ -7,9 +7,10 @@
  * últimas vendas. Cores vivas: verde para o dinheiro, âmbar para o pico.
  */
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Banknote, Clock3, Copy, TrendingUp } from "lucide-react";
+import { toast } from "sonner";
 import {
   Bar,
   BarChart,
@@ -22,8 +23,16 @@ import {
   YAxis,
 } from "recharts";
 
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { listCaixaExtraSalesReport } from "@/lib/caixa-extra.functions";
+import { Input } from "@/components/ui/input";
+import {
+  checkPixPassPayment,
+  getPixSettleHealth,
+  listCaixaExtraSalesReport,
+  regeneratePixRescueCode,
+  type CheckPixPassPaymentResult,
+} from "@/lib/caixa-extra.functions";
 import { countAxisTicks, salesAxisTicks } from "@/lib/caixa-extra-report";
 import { formatRescueCode } from "@/lib/pix-portal";
 
@@ -74,14 +83,69 @@ function SalesTooltip({
 
 export function CaixaExtraReport({ branchId }: { branchId: string }) {
   const [copiedRescueCode, setCopiedRescueCode] = useState<string | null>(null);
+  const [checkTxid, setCheckTxid] = useState("");
+  const [checkResult, setCheckResult] = useState<CheckPixPassPaymentResult | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [regeneratingPassId, setRegeneratingPassId] = useState<string | null>(null);
+  const [newCodeByPassId, setNewCodeByPassId] = useState<Record<string, string>>({});
+  const queryClient = useQueryClient();
   const fetchReport = useServerFn(listCaixaExtraSalesReport);
   const reportQuery = useQuery({
     queryKey: ["caixa-extra-sales-report", branchId],
     queryFn: () => fetchReport({ data: { branchId } }),
     retry: false,
   });
+  // Saúde da confirmação automática (Fase 1, A10): revalida a cada 1 min.
+  const fetchHealth = useServerFn(getPixSettleHealth);
+  const healthQuery = useQuery({
+    queryKey: ["caixa-extra-settle-health", branchId],
+    queryFn: () => fetchHealth({ data: { branchId } }),
+    retry: false,
+    refetchInterval: 60_000,
+  });
+  const fetchCheck = useServerFn(checkPixPassPayment);
+  const fetchRegenerate = useServerFn(regeneratePixRescueCode);
 
   const report = reportQuery.data?.report;
+  const health = healthQuery.data;
+
+  async function runCheckPayment() {
+    if (!checkTxid.trim() || checking) return;
+    setChecking(true);
+    try {
+      const result = await fetchCheck({ data: { branchId, txid: checkTxid.trim() } });
+      setCheckResult(result);
+    } catch (error) {
+      setCheckResult({
+        status: "not_found",
+        message:
+          error instanceof Error ? error.message : "Não consegui conferir agora. Tente de novo.",
+        planName: null,
+        amountCents: null,
+        expiresAt: null,
+      });
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function regenerateCode(passId: string) {
+    if (regeneratingPassId) return;
+    setRegeneratingPassId(passId);
+    try {
+      const result = await fetchRegenerate({ data: { branchId, passId } });
+      setNewCodeByPassId((prev) => ({ ...prev, [passId]: result.rescueCode }));
+      await queryClient.invalidateQueries({
+        queryKey: ["caixa-extra-sales-report", branchId],
+      });
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Não consegui gerar um novo código.",
+      );
+    } finally {
+      setRegeneratingPassId(null);
+    }
+  }
 
   if (reportQuery.isLoading) {
     return (
@@ -170,6 +234,27 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
           </CardContent>
         </Card>
       </div>
+
+      {health ? (
+        <Card
+          className={
+            health.status === "ok"
+              ? "glass-panel border-emerald-400/20"
+              : health.status === "warning"
+                ? "glass-panel border-amber-400/30"
+                : health.status === "problem"
+                  ? "glass-panel border-red-400/30"
+                  : "glass-panel border-white/10"
+          }
+        >
+          <CardContent className="py-3">
+            <p className="text-sm">
+              <span className="font-semibold">Confirmação automática: </span>
+              {health.message}
+            </p>
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Card className="glass-panel border-emerald-400/20">
         <CardHeader>
@@ -289,56 +374,120 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
               </p>
             ) : (
               <ul className="divide-y divide-white/5">
-                {report.recentSales.map((sale) => (
-                  <li key={`${sale.paidAt}-${sale.amountCents}`} className="flex items-center justify-between gap-2 py-2 text-sm">
-                    <span>
-                      <span className="font-medium">{sale.planName ?? "Plano"}</span>{" "}
-                      <span className="text-muted-foreground">
-                        ·{" "}
-                        {new Date(sale.paidAt).toLocaleString("pt-BR", {
-                          day: "2-digit",
-                          month: "2-digit",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}
-                      </span>
-                      {sale.rescueCode ? (
-                        <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
-                          Código de resgate:{" "}
-                          <button
-                            type="button"
-                            className="inline-flex items-center gap-1 font-mono font-bold text-foreground underline"
-                            title="Copiar código de resgate"
-                            onClick={async () => {
-                              const code = formatRescueCode(sale.rescueCode);
-                              try {
-                                await navigator.clipboard.writeText(code);
-                              } catch {
-                                // Sem clipboard: o código já está visível para digitar.
-                              }
-                              setCopiedRescueCode(code);
-                              window.setTimeout(() => setCopiedRescueCode(null), 2000);
-                            }}
-                          >
-                            <Copy className="size-3" />
-                            {formatRescueCode(sale.rescueCode)}
-                          </button>
-                          {copiedRescueCode === formatRescueCode(sale.rescueCode) ? (
-                            <span className="text-emerald-300">Copiado!</span>
-                          ) : null}
+                {report.recentSales.map((sale) => {
+                  // Código regenerado nesta sessão vale sobre o do relatório.
+                  const displayCode =
+                    (sale.passId ? newCodeByPassId[sale.passId] : undefined) ??
+                    sale.rescueCode;
+                  const formattedCode = displayCode ? formatRescueCode(displayCode) : null;
+                  return (
+                    <li
+                      key={`${sale.paidAt}-${sale.amountCents}`}
+                      className="flex items-center justify-between gap-2 py-2 text-sm"
+                    >
+                      <span>
+                        <span className="font-medium">{sale.planName ?? "Plano"}</span>{" "}
+                        <span className="text-muted-foreground">
+                          ·{" "}
+                          {new Date(sale.paidAt).toLocaleString("pt-BR", {
+                            day: "2-digit",
+                            month: "2-digit",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
                         </span>
-                      ) : null}
-                    </span>
-                    <span className="font-display font-bold text-emerald-300">
-                      {formatBRL(sale.amountCents)}
-                    </span>
-                  </li>
-                ))}
+                        {formattedCode ? (
+                          <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
+                            Código de resgate:{" "}
+                            <button
+                              type="button"
+                              className="inline-flex items-center gap-1 font-mono font-bold text-foreground underline"
+                              title="Copiar código de resgate"
+                              onClick={async () => {
+                                const code = formattedCode;
+                                try {
+                                  await navigator.clipboard.writeText(code);
+                                } catch {
+                                  // Sem clipboard: o código já está visível para digitar.
+                                }
+                                setCopiedRescueCode(code);
+                                window.setTimeout(() => setCopiedRescueCode(null), 2000);
+                              }}
+                            >
+                              <Copy className="size-3" />
+                              {formattedCode}
+                            </button>
+                            {copiedRescueCode === formattedCode ? (
+                              <span className="text-emerald-300">Copiado!</span>
+                            ) : null}
+                            {sale.passId ? (
+                              <button
+                                type="button"
+                                className="underline"
+                                disabled={regeneratingPassId === sale.passId}
+                                title="Gerar um novo código — o atual para de valer"
+                                onClick={() => void regenerateCode(sale.passId as string)}
+                              >
+                                {regeneratingPassId === sale.passId
+                                  ? "Gerando…"
+                                  : "gerar novo código"}
+                              </button>
+                            ) : null}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="font-display font-bold text-emerald-300">
+                        {formatBRL(sale.amountCents)}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </CardContent>
         </Card>
       </div>
+
+      <Card className="glass-panel border-emerald-400/20">
+        <CardHeader>
+          <CardTitle className="text-base">Conferir um pagamento</CardTitle>
+        </CardHeader>
+        <CardContent>
+          <p className="text-sm text-muted-foreground">
+            O cliente disse que pagou e nada liberou? Cole o código da cobrança (o txid, que
+            aparece no comprovante e no QR) e toque em conferir — o sistema verifica na conta
+            do estabelecimento e dá baixa se o pagamento existir.
+          </p>
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <Input
+              value={checkTxid}
+              onChange={(event) => setCheckTxid(event.target.value)}
+              placeholder="Código da cobrança (txid)"
+              className="font-mono"
+            />
+            <Button
+              type="button"
+              onClick={() => void runCheckPayment()}
+              disabled={checking || !checkTxid.trim()}
+            >
+              {checking ? "Conferindo…" : "Conferir pagamento"}
+            </Button>
+          </div>
+          {checkResult ? (
+            <p
+              className={
+                checkResult.status === "paid"
+                  ? "mt-3 text-sm text-emerald-300"
+                  : checkResult.status === "pending"
+                    ? "mt-3 text-sm text-amber-300"
+                    : "mt-3 text-sm text-red-300"
+              }
+            >
+              {checkResult.message}
+            </p>
+          ) : null}
+        </CardContent>
+      </Card>
     </div>
   );
 }

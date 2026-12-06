@@ -175,6 +175,8 @@ export function CaixaExtraConfig({
   const [plansOpen, setPlansOpen] = useState(false);
   const [provider, setProvider] = useState<"asaas" | "mercadopago" | "lynxpix">("asaas");
   const [accessToken, setAccessToken] = useState("");
+  // Fase 1 (A6): segredo do webhook LynxPix (whsec_…) — nunca exibido de volta.
+  const [lynxWebhookSecret, setLynxWebhookSecret] = useState("");
   const [pixKey, setPixKey] = useState("");
   const [pixKeyError, setPixKeyError] = useState<string | null>(null);
   const [pixKeyType, setPixKeyType] = useState<"cpf" | "cnpj" | "email" | "phone" | "random">("random");
@@ -204,6 +206,7 @@ export function CaixaExtraConfig({
         : "asaas",
     );
     setAccessToken("");
+    setLynxWebhookSecret("");
     setPixKey(config.pixKey ?? "");
     setPixKeyError(null);
     setPixKeyType((config.pixKeyType as typeof pixKeyType) ?? "random");
@@ -235,6 +238,7 @@ export function CaixaExtraConfig({
           pixKeyType,
           pixKeyHolder: pixKeyHolder || undefined,
           accessToken: accessToken || undefined,
+          lynxWebhookSecret: lynxWebhookSecret || undefined,
           manualOverride,
           autoSchedule: scheduleToPayload(schedule),
           timezone: config?.timezone ?? "America/Sao_Paulo",
@@ -251,6 +255,7 @@ export function CaixaExtraConfig({
       // O token digitado não fica no campo após salvar (antes o efeito de
       // sincronização limpava; agora o invalidate não reseta mais o form).
       setAccessToken("");
+      setLynxWebhookSecret("");
       invalidate();
     },
     onError: (error: Error) =>
@@ -535,6 +540,35 @@ export function CaixaExtraConfig({
                   </p>
                 )}
               </div>
+              {provider === "lynxpix" && (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label htmlFor={`pix-lynx-webhook-${targetId}`}>
+                    Segredo do webhook LynxPix (opcional)
+                  </Label>
+                  <Input
+                    id={`pix-lynx-webhook-${targetId}`}
+                    type="password"
+                    value={lynxWebhookSecret}
+                    onChange={(e) => setLynxWebhookSecret(e.target.value)}
+                    placeholder={
+                      config?.hasLynxWebhookSecret
+                        ? "Segredo salvo — cole um novo só para trocar"
+                        : "Cole o segredo whsec_… do webhook no painel LynxPix"
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Para o sistema saber na hora quando um pagamento é estornado, crie o webhook
+                    no painel da LynxPix com a URL abaixo e cole aqui o segredo (whsec_…) que ele
+                    mostrar. Sem ele, o estorno só é detectado na verificação de 1 em 1 minuto.
+                    A venda funciona sem webhook.
+                  </p>
+                  {config?.webhookUrl ? (
+                    <p className="text-xs">
+                      URL do webhook: <code className="break-all">{config.webhookUrl}</code>
+                    </p>
+                  ) : null}
+                </div>
+              )}
             </div>
             {config?.manualWebhookUrl && (
               <div className="rounded-lg border border-amber-300/25 bg-amber-300/5 p-3 text-sm">

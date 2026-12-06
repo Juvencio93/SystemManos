@@ -1,10 +1,12 @@
 /**
- * Caixa Extra — confirmação automática (PR #267).
+ * Caixa Extra — confirmação automática (PR #267) e Fase 1 (A4/A5).
  *
  * Cobre `settlePendingPixPasses`: a passada do cron confere os passes
- * `pending` criados há no máximo 2 h (lote de 20), dá baixa nos pagos,
- * ignora os ainda não pagos e não trava quando um passe falha. A
- * verificação é injetada (o `admin` é falso, em memória) — nenhum teste
+ * `pending` criados há no máximo 24 h (lote de 20), dá baixa nos pagos,
+ * ignora os ainda não pagos e não trava quando um passe falha; re-confere
+ * os passes `paid` recentes para detectar estorno; e expira o pendente
+ * com QR morto há mais de 2 h que o PSP confirmou não pago (sweep).
+ * A verificação é injetada (o `admin` é falso, em memória) — nenhum teste
  * toca na rede nem no banco real.
  */
 
@@ -53,7 +55,9 @@ function passRow(overrides: Partial<PixPassRow> = {}): PixPassRow {
 
 class FakePassesQuery {
   private readonly rows: PixPassRow[];
+  private readonly filters: Array<(row: PixPassRow) => boolean> = [];
   private limitCount = 20;
+  private patch: Partial<PixPassRow> | null = null;
 
   constructor(rows: PixPassRow[]) {
     this.rows = rows;
@@ -63,11 +67,34 @@ class FakePassesQuery {
     return this;
   }
 
-  eq(_col: string, _value: unknown): this {
+  eq(col: string, value: unknown): this {
+    this.filters.push((row) => (row as unknown as Record<string, unknown>)[col] === value);
     return this;
   }
 
-  gte(_col: string, _value: string): this {
+  gte(col: string, value: string): this {
+    this.filters.push(
+      (row) => String((row as unknown as Record<string, unknown>)[col] ?? "") >= value,
+    );
+    return this;
+  }
+
+  gt(col: string, value: string): this {
+    this.filters.push(
+      (row) => String((row as unknown as Record<string, unknown>)[col] ?? "") > value,
+    );
+    return this;
+  }
+
+  in(col: string, values: unknown[]): this {
+    this.filters.push((row) =>
+      values.includes((row as unknown as Record<string, unknown>)[col]),
+    );
+    return this;
+  }
+
+  update(patch: Partial<PixPassRow>): this {
+    this.patch = patch;
     return this;
   }
 
@@ -86,7 +113,12 @@ class FakePassesQuery {
       | null,
     onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
   ): Promise<TResult1 | TResult2> {
-    return Promise.resolve({ data: this.rows.slice(0, this.limitCount), error: null }).then(
+    const matched = this.rows.filter((row) => this.filters.every((f) => f(row)));
+    if (this.patch) {
+      for (const row of matched) Object.assign(row, this.patch);
+      return Promise.resolve({ data: matched, error: null }).then(onfulfilled, onrejected);
+    }
+    return Promise.resolve({ data: matched.slice(0, this.limitCount), error: null }).then(
       onfulfilled,
       onrejected,
     );
@@ -95,6 +127,7 @@ class FakePassesQuery {
 
 function makeFakeAdmin(rows: PixPassRow[]) {
   return {
+    _rows: rows,
     from(table: string) {
       if (table !== "wifi_paid_passes") throw new Error(`unexpected table ${table}`);
       return new FakePassesQuery(rows);
@@ -157,6 +190,7 @@ describe("settlePendingPixPasses", () => {
       settled: 1,
       refunded: 0,
       stillPending: 1,
+      expired: 0,
       errors: 0,
     });
     expect(verify).toHaveBeenCalledTimes(2);
@@ -192,6 +226,7 @@ describe("settlePendingPixPasses", () => {
       settled: 1,
       refunded: 0,
       stillPending: 1,
+      expired: 0,
       errors: 1,
     });
   });
@@ -205,8 +240,142 @@ describe("settlePendingPixPasses", () => {
       settled: 0,
       refunded: 0,
       stillPending: 0,
+      expired: 0,
       errors: 0,
     });
     expect(verify).not.toHaveBeenCalled();
+  });
+});
+
+describe("settlePendingPixPasses — Fase 1 (A4/A5)", () => {
+  it("janela de 24 h: pendente de 23 h atrás é conferido; de 25 h, não", async () => {
+    const now = new Date("2026-12-06T12:00:00.000Z");
+    const admin = makeFakeAdmin([
+      passRow({
+        id: "pass-23h",
+        txid: "MT00ABCDEF1234567890ABCDEF71",
+        created_at: "2026-12-05T13:00:00.000Z",
+        qr_expires_at: "2026-12-05T13:10:00.000Z",
+      }),
+      passRow({
+        id: "pass-25h",
+        txid: "MT00ABCDEF1234567890ABCDEF72",
+        created_at: "2026-12-05T11:00:00.000Z",
+        qr_expires_at: "2026-12-05T11:10:00.000Z",
+      }),
+    ]);
+    const verify = vi.fn(async (_admin: unknown, _pass: PixPassRow) => {
+      return { outcome: "not_verified", reason: "not_paid" } as SettlePixPassOutcome;
+    });
+    const summary = await settlePendingPixPasses(admin as never, {
+      now,
+      verify: verify as never,
+    });
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(verify.mock.calls[0]?.[1]?.id).toBe("pass-23h");
+    // O de 23 h tem QR morto há mais de 2 h e "not_paid" → sweep expira.
+    expect(summary.expired).toBe(1);
+    expect(summary.stillPending).toBe(1);
+  });
+
+  it("passada de estorno: pago recente estornado no PSP é baixado", async () => {
+    const now = new Date("2026-12-06T12:00:00.000Z");
+    const admin = makeFakeAdmin([
+      passRow({
+        id: "pass-paid",
+        txid: "MT00ABCDEF1234567890ABCDEF73",
+        status: "paid",
+        paid_at: "2026-12-06T11:00:00.000Z",
+        expires_at: "2026-12-06T12:30:00.000Z",
+      }),
+    ]);
+    const verify = vi.fn();
+    const verifyRefund = vi.fn(async () => {
+      return { outcome: "refunded" } as unknown as never;
+    });
+    const summary = await settlePendingPixPasses(admin as never, {
+      now,
+      verify: verify as never,
+      verifyRefund: verifyRefund as never,
+    });
+    expect(verify).not.toHaveBeenCalled();
+    expect(verifyRefund).toHaveBeenCalledTimes(1);
+    expect(summary).toEqual({
+      checked: 1,
+      settled: 0,
+      refunded: 1,
+      stillPending: 0,
+      expired: 0,
+      errors: 0,
+    });
+  });
+
+  it("pago não estornado não conta como pendente nem como erro", async () => {
+    const now = new Date("2026-12-06T12:00:00.000Z");
+    const admin = makeFakeAdmin([
+      passRow({
+        id: "pass-paid-ok",
+        txid: "MT00ABCDEF1234567890ABCDEF74",
+        status: "paid",
+        paid_at: "2026-12-06T11:00:00.000Z",
+        expires_at: "2026-12-06T12:30:00.000Z",
+      }),
+    ]);
+    const verifyRefund = vi.fn(async () => {
+      return { outcome: "not_verified", reason: "not_refunded" } as unknown as never;
+    });
+    const summary = await settlePendingPixPasses(admin as never, {
+      now,
+      verify: vi.fn() as never,
+      verifyRefund: verifyRefund as never,
+    });
+    expect(summary).toEqual({
+      checked: 1,
+      settled: 0,
+      refunded: 0,
+      stillPending: 0,
+      expired: 0,
+      errors: 0,
+    });
+  });
+
+  it("sweep: só expira o não pago com QR morto há mais de 2 h", async () => {
+    const now = new Date("2026-12-06T12:00:00.000Z");
+    const admin = makeFakeAdmin([
+      passRow({
+        id: "pass-dead",
+        txid: "MT00ABCDEF1234567890ABCDEF75",
+        created_at: "2026-12-06T08:00:00.000Z",
+        qr_expires_at: "2026-12-06T08:10:00.000Z",
+      }),
+      passRow({
+        id: "pass-psp-down",
+        txid: "MT00ABCDEF1234567890ABCDEF76",
+        created_at: "2026-12-06T08:00:00.000Z",
+        qr_expires_at: "2026-12-06T08:10:00.000Z",
+      }),
+      passRow({
+        id: "pass-qr-alive",
+        txid: "MT00ABCDEF1234567890ABCDEF77",
+        created_at: "2026-12-06T11:55:00.000Z",
+        qr_expires_at: "2026-12-06T12:05:00.000Z",
+      }),
+    ]);
+    const verify = vi.fn(async (_admin: unknown, pass: PixPassRow) => {
+      if (pass.id === "pass-psp-down") {
+        return { outcome: "not_verified", reason: "psp_unavailable" } as SettlePixPassOutcome;
+      }
+      return { outcome: "not_verified", reason: "not_paid" } as SettlePixPassOutcome;
+    });
+    const summary = await settlePendingPixPasses(admin as never, {
+      now,
+      verify: verify as never,
+    });
+    expect(summary.expired).toBe(1);
+    expect(admin._rows.find((row) => row.id === "pass-dead")?.status).toBe("expired");
+    // Falha de PSP não expira (o pagamento pode ter acontecido).
+    expect(admin._rows.find((row) => row.id === "pass-psp-down")?.status).toBe("pending");
+    // QR vivo não expira.
+    expect(admin._rows.find((row) => row.id === "pass-qr-alive")?.status).toBe("pending");
   });
 });

@@ -1,10 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
 
+import { loadPixHandoff } from "@/lib/pix-grant.server";
 import {
   consumePixRateLimit,
   expirePixPassIfQrElapsed,
   findPixPassByTxid,
   isValidPixTxid,
+  normalizePixMac,
   pixStatusRateLimitBucket,
   toPublicPixPassStatus,
   verifyAndSettlePixPass,
@@ -41,6 +43,11 @@ function jsonOk(body: unknown) {
  * dentro da janela do QR mas confirmado depois (o polling para quando o
  * cliente vai ao app do banco) tem que dar baixa — expirar primeiro mataria
  * uma venda paga. QR expirado e não pago vira `expired` na consulta.
+ *
+ * O código de resgate (Fase 1, A2) só volta quando o chamador provar
+ * vínculo com o passe: handoff válido (`?handoff=`) cujo MAC bata com o
+ * do passe. O txid sozinho não basta — ele está no QR/copia-e-cola e no
+ * histórico do navegador. Sem handoff, o status volta normal, sem código.
  */
 export const Route = createFileRoute("/api/pix-pass/status")({
   server: {
@@ -96,7 +103,19 @@ export const Route = createFileRoute("/api/pix-pass/status")({
 
           pass = await expirePixPassIfQrElapsed(admin, pass);
 
-          return jsonOk(toPublicPixPassStatus(pass));
+          // Código de resgate só com vínculo: handoff válido cujo MAC é o
+          // do passe (o handoff vem do portal cativo da RB; sem ele, o
+          // chamador pode ser qualquer um com o txid).
+          let includeRescueCode = false;
+          const handoffParam = url.searchParams.get("handoff");
+          if (handoffParam && pass.status === "paid") {
+            const handoff = await loadPixHandoff(admin, handoffParam);
+            const handoffMac = normalizePixMac(handoff?.mac_address ?? undefined);
+            const passMac = normalizePixMac(pass.mac_address ?? undefined);
+            includeRescueCode = Boolean(handoffMac && passMac && handoffMac === passMac);
+          }
+
+          return jsonOk(toPublicPixPassStatus(pass, new Date(), { includeRescueCode }));
         } catch (error) {
           console.error("[pix-pass/status] critical error:", error);
           return jsonError(PIX_PASS_LEIGO_ERRORS.unavailable, 500);

@@ -59,6 +59,8 @@ export type CaixaExtraReportSale = {
   amountCents: number;
   /** Código de resgate da venda, para o dono recuperar o acesso do cliente. */
   rescueCode: string | null;
+  /** Id do passe (para gerar um novo código de resgate — Fase 1, A2). */
+  passId: string | null;
 };
 
 export type CaixaExtraReport = {
@@ -201,6 +203,7 @@ export function summarizeCaixaExtraSalesReport(input: CaixaExtraReportInput): Ca
     amountCents: number;
     planName: string | null;
     rescueCode: string | null;
+    passId: string | null;
   };
   const sales: Sale[] = [];
   for (const charge of input.charges) {
@@ -212,6 +215,7 @@ export function summarizeCaixaExtraSalesReport(input: CaixaExtraReportInput): Ca
       amountCents: charge.amountCents,
       planName: pass?.planName ?? null,
       rescueCode: pass?.rescueCode ?? null,
+      passId: pass?.id ?? null,
     });
   }
 
@@ -271,6 +275,7 @@ export function summarizeCaixaExtraSalesReport(input: CaixaExtraReportInput): Ca
       planName: sale.planName,
       amountCents: sale.amountCents,
       rescueCode: sale.rescueCode,
+      passId: sale.passId,
     }));
 
   return {
