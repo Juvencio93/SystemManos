@@ -47,6 +47,16 @@ import { decryptSecret, encryptSecret, maskStoredSecret } from "@/lib/crypto.ser
 import { getBranchDisplayName, getCompanyDisplayName } from "@/lib/name-utils";
 import { getPixPspAdapter, pixPassWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
 import { DEFAULT_PAID_PLANS } from "@/lib/pix-default-plans";
+import {
+  findPixPassByTxid,
+  isValidPixTxid,
+  verifyAndSettlePixPass,
+} from "@/lib/pix-pass.server";
+import {
+  interpretPixSettleHealth,
+  type PixSettleHealth,
+  type PixSettleHealthRaw,
+} from "@/lib/pix-settle-health";
 
 const targetSchema = z.object({
   kind: z.enum(["company", "branch"]),
@@ -262,6 +272,8 @@ export type BranchPixConfigPublic = {
   hasAccessToken: boolean;
   maskedAccessToken: string | null;
   manualWebhookUrl?: string | null;
+  /** O dono já colou o segredo do webhook LynxPix (whsec_…) — só lynxpix. */
+  hasLynxWebhookSecret?: boolean;
   /**
    * Ambiente da chave LynxPix ("test" | "live") — só para lynxpix.
    * Não há coluna no banco: é derivado do prefixo da chave
@@ -290,6 +302,8 @@ export type BranchPixConfigRow = {
   // Pix. Nunca um PSP falso.
   psp_provider: string | null;
   access_token_encrypted: string | null;
+  /** Segredo do webhook LynxPix (whsec_…) colado pelo dono (Fase 1, A6). */
+  lynxpix_webhook_secret_encrypted: string | null;
   pix_key: string | null;
   pix_key_type: string | null;
   pix_key_holder: string | null;
@@ -318,7 +332,7 @@ export type PaidPlanRow = {
 };
 
 const PIX_CONFIG_COLUMNS =
-  "id, company_id, branch_id, psp_provider, access_token_encrypted, pix_key, pix_key_type, pix_key_holder, webhook_id, webhook_url, status, last_validated_at, last_error, manual_override, auto_schedule, timezone, grace_circuit_breaker_per_hour, grace_backoff_threshold";
+  "id, company_id, branch_id, psp_provider, access_token_encrypted, lynxpix_webhook_secret_encrypted, pix_key, pix_key_type, pix_key_holder, webhook_id, webhook_url, status, last_validated_at, last_error, manual_override, auto_schedule, timezone, grace_circuit_breaker_per_hour, grace_backoff_threshold";
 
 const PLAN_COLUMNS =
   "id, company_id, branch_id, name, duration_minutes, amount_cents, download_kbps, upload_kbps, is_active";
@@ -369,6 +383,7 @@ function toPublicConfig(
     hasAccessToken: Boolean(row.access_token_encrypted),
     maskedAccessToken: maskStoredSecret(row.access_token_encrypted),
     manualWebhookUrl: manualWebhookUrl ?? pendingManualUrl,
+    hasLynxWebhookSecret: Boolean(row.lynxpix_webhook_secret_encrypted),
     pixMode: pixMode ?? null,
   };
 }
@@ -424,6 +439,19 @@ export const savePixConfigSchema = targetSchema.extend({
     .refine(
       (value) => value === null || value.length >= 10,
       "O token de acesso parece incompleto.",
+    ),
+  // Fase 1 (A6): segredo do webhook da LynxPix (whsec_…), colado pelo
+  // dono depois de criar o webhook no painel da LynxPix. Vazio/ausente =
+  // preservar o cifrado já salvo (nunca apagar). Só vale para lynxpix.
+  lynxWebhookSecret: z
+    .string()
+    .trim()
+    .max(200)
+    .optional()
+    .transform((value) => value || null)
+    .refine(
+      (value) => value === null || value.startsWith("whsec_"),
+      "O segredo do webhook LynxPix começa com whsec_.",
     ),
   manualOverride: z.boolean(),
   autoSchedule: autoScheduleSchema.optional(),
@@ -750,9 +778,17 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     // forma explícita em vez de gravar o segredo em claro.
     let accessTokenEncrypted: string | null;
     let webhookTokenEncrypted: string | null;
+    // Fase 1 (A6): o segredo do webhook LynxPix é cifrado junto; vazio =
+    // preservar o já salvo (nunca apagar). Para outros PSPs, o campo não
+    // é usado — o valor existente é mantido.
+    let lynxWebhookSecretEncrypted: string | null =
+      existing?.lynxpix_webhook_secret_encrypted ?? null;
     try {
       accessTokenEncrypted = encryptSecret(effectiveToken) as string;
       webhookTokenEncrypted = encryptSecret(webhookToken) as string;
+      if (data.provider === "lynxpix" && data.lynxWebhookSecret) {
+        lynxWebhookSecretEncrypted = encryptSecret(data.lynxWebhookSecret) as string;
+      }
     } catch {
       throw new Error(
         "Não foi possível proteger o token. Configure a chave de cifragem do servidor (APP_ENCRYPTION_KEY) e tente novamente.",
@@ -771,6 +807,7 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
       webhook_id: webhookId,
       webhook_url: webhookUrl,
       webhook_token_encrypted: webhookTokenEncrypted,
+      lynxpix_webhook_secret_encrypted: lynxWebhookSecretEncrypted,
       status,
       last_validated_at: now,
       last_error: null,
@@ -1534,4 +1571,235 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
       timezone,
     });
     return { report, timezone };
+  });
+
+// ---------------------------------------------------------------------------
+// Conferir pagamento por txid, regenerar código de resgate e saúde da
+// confirmação automática (Fase 1 da auditoria do Caixa Extra)
+// ---------------------------------------------------------------------------
+
+/**
+ * Mesmo escopo do relatório de vendas: adm vê qualquer filial; matriz só
+ * as da própria empresa; filial só a dela; revenda só as do próprio
+ * reseller_id. Fora do escopo, erro genérico (sem revelar se a filial
+ * existe).
+ */
+async function assertBranchReportScope(
+  admin: any,
+  userId: string,
+  branchId: string,
+): Promise<void> {
+  const { data: roles, error: rolesError } = await admin
+    .from("user_roles")
+    .select("role, company_id, branch_id, reseller_id")
+    .eq("user_id", userId);
+  if (rolesError) throw new Error("Não foi possível validar as permissões.");
+  const primaryRole = ([...(roles ?? [])] as UserRoleRow[]).sort(
+    (a, b) => ROLE_PRIORITY.indexOf(a.role) - ROLE_PRIORITY.indexOf(b.role),
+  )[0];
+  if (!primaryRole) throw new Error("Usuário sem perfil de acesso configurado.");
+  const role = primaryRole.role;
+  const { data: branch, error: branchError } = await admin
+    .from("branches")
+    .select("id, company_id, reseller_id")
+    .eq("id", branchId)
+    .maybeSingle();
+  if (branchError) throw new Error("Não foi possível validar as permissões.");
+  if (!branch) throw new Error("Filial fora do seu acesso.");
+  const inScope =
+    role === "adm" ||
+    (role === "matriz" && branch.company_id === primaryRole.company_id) ||
+    (role === "filial" && branch.id === primaryRole.branch_id) ||
+    (role === "revenda" &&
+      Boolean(primaryRole.reseller_id) &&
+      branch.reseller_id === primaryRole.reseller_id);
+  if (!inScope) throw new Error("Filial fora do seu acesso.");
+}
+
+export type CheckPixPassPaymentResult = {
+  status: "paid" | "pending" | "expired" | "refunded" | "not_found";
+  message: string;
+  planName: string | null;
+  amountCents: number | null;
+  expiresAt: string | null;
+};
+
+/**
+ * Conferir pagamento por txid (Fase 1, A5): o botão do painel para o
+ * dono quando o cliente diz que pagou e nada liberou. Verifica na API do
+ * PSP com o claim de 8 s (a mesma baixa do cron) — nunca a partir do
+ * que o cliente afirma. O passe tem que ser da filial do dono.
+ */
+export const checkPixPassPayment = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) =>
+    parseOrFriendlyError(
+      z.object({ branchId: z.string().uuid(), txid: z.string().trim().min(1).max(64) }),
+      data,
+    ),
+  )
+  .handler(async ({ context, data }): Promise<CheckPixPassPaymentResult> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+    await assertBranchReportScope(admin, context.userId, data.branchId);
+
+    const notFound: CheckPixPassPaymentResult = {
+      status: "not_found",
+      message: "Não encontrei um pagamento com esse código nesta filial. Confira o código e tente de novo.",
+      planName: null,
+      amountCents: null,
+      expiresAt: null,
+    };
+    if (!isValidPixTxid(data.txid)) return notFound;
+
+    let pass = await findPixPassByTxid(admin, data.txid);
+    if (!pass || pass.branch_id !== data.branchId) return notFound;
+
+    const formatUntil = (expiresAt: string | null): string => {
+      if (!expiresAt) return "";
+      const ms = Date.parse(expiresAt);
+      if (!Number.isFinite(ms)) return "";
+      try {
+        return new Intl.DateTimeFormat("pt-BR", {
+          hour: "2-digit",
+          minute: "2-digit",
+          timeZone: "America/Sao_Paulo",
+        }).format(new Date(ms));
+      } catch {
+        return "";
+      }
+    };
+
+    if (pass.status === "paid") {
+      const until = formatUntil(pass.expires_at);
+      return {
+        status: "paid",
+        message: `Pagamento confirmado — ${pass.plan_name ?? "plano"} liberado${until ? ` até ${until}` : ""}.`,
+        planName: pass.plan_name,
+        amountCents: pass.amount_cents,
+        expiresAt: pass.expires_at,
+      };
+    }
+    if (pass.status === "refunded") {
+      return {
+        status: "refunded",
+        message: "Esse pagamento foi estornado no banco — o acesso já foi revogado.",
+        planName: pass.plan_name,
+        amountCents: pass.amount_cents,
+        expiresAt: pass.expires_at,
+      };
+    }
+    if (pass.status === "expired") {
+      return {
+        status: "expired",
+        message: "Esse código expirou sem pagamento. O cliente precisa gerar um novo código.",
+        planName: pass.plan_name,
+        amountCents: pass.amount_cents,
+        expiresAt: pass.expires_at,
+      };
+    }
+    if (pass.status !== "pending") return notFound;
+
+    const outcome = await verifyAndSettlePixPass(admin, pass);
+    if (outcome.outcome === "applied" || outcome.outcome === "duplicate") {
+      const fresh = await findPixPassByTxid(admin, data.txid);
+      if (fresh) pass = fresh;
+      const until = formatUntil(pass.expires_at);
+      return {
+        status: "paid",
+        message: `Pagamento confirmado agora — ${pass.plan_name ?? "plano"} liberado${until ? ` até ${until}` : ""}.`,
+        planName: pass.plan_name,
+        amountCents: pass.amount_cents,
+        expiresAt: pass.expires_at,
+      };
+    }
+    if (outcome.outcome === "refunded") {
+      return {
+        status: "refunded",
+        message: "Esse pagamento foi estornado no banco — o acesso já foi revogado.",
+        planName: pass.plan_name,
+        amountCents: pass.amount_cents,
+        expiresAt: pass.expires_at,
+      };
+    }
+    return {
+      status: "pending",
+      message:
+        "Ainda não consta pagamento para esse código. Se o cliente já pagou, aguarde alguns segundos e toque de novo.",
+      planName: pass.plan_name,
+      amountCents: pass.amount_cents,
+      expiresAt: pass.expires_at,
+    };
+  });
+
+/**
+ * Gerar um novo código de resgate (Fase 1, A2): o código é de uso único,
+ * então quem trocou de aparelho de novo precisa de um novo — o dono gera
+ * aqui e passa ao cliente. O código antigo morre na hora e o uso anterior
+ * é zerado. Só para venda ativa (paga e dentro do prazo).
+ */
+export const regeneratePixRescueCode = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) =>
+    parseOrFriendlyError(
+      z.object({ branchId: z.string().uuid(), passId: z.string().uuid() }),
+      data,
+    ),
+  )
+  .handler(async ({ context, data }): Promise<{ rescueCode: string }> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+    await assertBranchReportScope(admin, context.userId, data.branchId);
+
+    const { data: pass, error } = await admin
+      .from("wifi_paid_passes")
+      .select("id, branch_id, status, expires_at")
+      .eq("id", data.passId)
+      .eq("branch_id", data.branchId)
+      .maybeSingle();
+    if (error || !pass) throw new Error("Não encontrei essa venda nesta filial.");
+    if (
+      pass.status !== "paid" ||
+      !pass.expires_at ||
+      Date.parse(pass.expires_at) <= Date.now()
+    ) {
+      throw new Error("Só dá para gerar um novo código para uma venda ativa.");
+    }
+
+    const { data: code, error: codeError } = await admin.rpc("generate_pix_rescue_code");
+    if (codeError || typeof code !== "string" || !code) {
+      throw new Error("Não consegui gerar um novo código. Tente de novo.");
+    }
+    const { error: updateError } = await admin
+      .from("wifi_paid_passes")
+      .update({
+        rescue_code: code,
+        rescue_code_used_at: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", pass.id);
+    if (updateError) throw new Error("Não consegui gerar um novo código. Tente de novo.");
+    return { rescueCode: code };
+  });
+
+/**
+ * Saúde da confirmação automática (Fase 1, A10): lê a RPC
+ * `pix_settle_health()` (migration da Fase 1) e interpreta em linguagem
+ * leiga. Sem a migration aplicada, a RPC não existe e o cartão mostra
+ * "indisponível" — nunca quebra o relatório.
+ */
+export const getPixSettleHealth = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) =>
+    parseOrFriendlyError(z.object({ branchId: z.string().uuid() }), data),
+  )
+  .handler(async ({ context, data }): Promise<PixSettleHealth> => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+    await assertBranchReportScope(admin, context.userId, data.branchId);
+    const { data: raw, error } = await admin.rpc("pix_settle_health");
+    if (error || !raw) {
+      return interpretPixSettleHealth(null);
+    }
+    return interpretPixSettleHealth(raw as PixSettleHealthRaw);
   });

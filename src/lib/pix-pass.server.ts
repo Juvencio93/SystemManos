@@ -202,6 +202,8 @@ export type BranchPixConfigRow = {
   psp_provider: PixPspProvider | null;
   access_token_encrypted: string | null;
   webhook_token_encrypted: string | null;
+  /** Segredo do webhook LynxPix (whsec_…) colado pelo dono (Fase 1, A6). */
+  lynxpix_webhook_secret_encrypted: string | null;
   pix_key: string | null;
   status: string;
 };
@@ -210,7 +212,7 @@ export const PIX_PASS_COLUMNS =
   "id, company_id, branch_id, plan_id, plan_name, duration_minutes, download_kbps, upload_kbps, amount_cents, psp_provider, psp_payment_id, txid, last_psp_sync_at, pix_payload, pix_qr_image, status, mac_address, ip_address, device_type, rescue_code, rescue_code_used_at, grace_granted_at, grace_count, paid_at, expires_at, qr_expires_at, refunded_at, created_at";
 
 export const PIX_CONFIG_COLUMNS =
-  "id, company_id, branch_id, psp_provider, access_token_encrypted, webhook_token_encrypted, pix_key, status";
+  "id, company_id, branch_id, psp_provider, access_token_encrypted, webhook_token_encrypted, lynxpix_webhook_secret_encrypted, pix_key, status";
 
 export async function findPixPassByTxid(admin: any, txid: string): Promise<PixPassRow | null> {
   const { data, error } = await admin
@@ -318,13 +320,19 @@ export type PublicPixPassStatus = {
   /** Segundos restantes do passe pago (0 quando não pago/expirado). */
   passSecondsLeft: number;
   expiresAt: string | null;
-  /** Código de resgate — só depois de pago (tela de sucesso). */
+  /**
+   * Código de resgate — só depois de pago E só quando o chamador provar
+   * vínculo com o passe (Fase 1, A2): o txid está no QR/copia-e-cola e
+   * no histórico do navegador, então ele sozinho não autoriza ver o
+   * código. Sem `includeRescueCode`, devolve null.
+   */
   rescueCode: string | null;
 };
 
 export function toPublicPixPassStatus(
   pass: PixPassRow,
   now: Date = new Date(),
+  opts?: { includeRescueCode?: boolean },
 ): PublicPixPassStatus {
   const nowMs = now.getTime();
   const qrExpiresMs = pass.qr_expires_at ? Date.parse(pass.qr_expires_at) : NaN;
@@ -344,7 +352,8 @@ export function toPublicPixPassStatus(
         ? Math.max(0, Math.floor((expiresMs - nowMs) / 1000))
         : 0,
     expiresAt: pass.expires_at,
-    rescueCode: pass.status === "paid" ? pass.rescue_code : null,
+    rescueCode:
+      pass.status === "paid" && opts?.includeRescueCode ? pass.rescue_code : null,
   };
 }
 
@@ -587,8 +596,27 @@ export type SettlePendingPixPassesSummary = {
   settled: number;
   refunded: number;
   stillPending: number;
+  /** Pendentes expirados pelo sweep (QR morto há mais de 2 h, PSP disse não pago). */
+  expired: number;
   errors: number;
 };
+
+/**
+ * Janela da passada do cron (Fase 1, A5): 24 h — o QR dura 10 min, mas
+ * o pagamento pode chegar depois (o cliente paga no banco e a baixa
+ * tardia ainda vale). Antes era 2 h e o pagamento após a janela nunca
+ * dava baixa.
+ */
+export const PIX_PASS_SETTLE_WINDOW_HOURS = 24;
+
+/** Estorno (Fase 1, A4): passes pagos conferidos de novo nas últimas 24 h. */
+export const PIX_PASS_REFUND_CHECK_WINDOW_HOURS = 24;
+
+/**
+ * Sweep (Fase 1, A5): QR morto há mais de 2 h. A cobrança do PSP morre
+ * junto com o QR (10 min), então nenhum pagamento pode chegar depois.
+ */
+export const PIX_PASS_SWEEP_QR_DEAD_MINUTES = 120;
 
 /**
  * Confirmação automática do Caixa Extra (PR #267): o cron da Vercel
@@ -597,10 +625,21 @@ export type SettlePendingPixPassesSummary = {
  * (o Android fecha o navegador do portal cativo; o cliente paga no banco
  * e não há página para voltar e confirmar).
  *
- * - Janela: passes `pending` criados há no máximo 2 h (o QR dura 10 min;
- *   a folga cobre pagamento tardio, que a verificação antes da expiração
- *   preguiçosa ainda baixa — mesma regra da rota de status).
- * - Lote: no máximo 20 por passada (1 chamada de PSP por passe).
+ * - Janela: passes `pending` criados há no máximo 24 h (Fase 1, A5 — o
+ *   QR dura 10 min, mas o pagamento pode chegar depois; a verificação
+ *   antes da expiração preguiçosa ainda baixa — mesma regra da rota de
+ *   status).
+ * - Estorno (Fase 1, A4): a mesma passada re-confere os passes `paid`
+ *   recentes ainda válidos na API do PSP — sem webhook, é o único
+ *   caminho que detecta o estorno (a LynxPix não tem webhook).
+ * - Sweep (Fase 1, A5): pendente com QR morto há mais de 2 h e com o
+ *   PSP afirmando "não pago" vira `expired` — sem isso, pendente velho
+ *   fica em `pending` para sempre. Só o "not_paid" afirmativo expira:
+ *   falha de PSP ou claim perdido NÃO expira (o pagamento pode ter
+ *   acontecido e a verificação ter falhado). O update é guardado por
+ *   `status = pending`, então uma baixa concorrente do portal não é
+ *   sobrescrita.
+ * - Lote: no máximo 20 por passada e por lista (1 chamada de PSP por passe).
  * - Idempotente: `verifyAndSettlePixPass` usa o claim de 8 s e a RPC
  *   `settle_pix_pass` é idempotente — a passada pode rodar junto com o
  *   polling do portal sem duplicar a baixa.
@@ -612,19 +651,24 @@ export async function settlePendingPixPasses(
     now?: Date;
     limit?: number;
     verify?: (admin: any, pass: PixPassRow) => Promise<SettlePixPassOutcome>;
+    verifyRefund?: (admin: any, pass: PixPassRow) => Promise<RefundPixPassOutcome>;
   },
 ): Promise<SettlePendingPixPassesSummary> {
   const now = options?.now ?? new Date();
   const limit = options?.limit ?? 20;
   const verify = options?.verify ?? verifyAndSettlePixPass;
+  const verifyRefund = options?.verifyRefund ?? verifyAndRefundPixPass;
   const summary: SettlePendingPixPassesSummary = {
     checked: 0,
     settled: 0,
     refunded: 0,
     stillPending: 0,
+    expired: 0,
     errors: 0,
   };
-  const since = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
+  const since = new Date(
+    now.getTime() - PIX_PASS_SETTLE_WINDOW_HOURS * 60 * 60 * 1000,
+  ).toISOString();
   const { data, error } = await admin
     .from("wifi_paid_passes")
     .select(
@@ -638,6 +682,9 @@ export async function settlePendingPixPasses(
     console.error("[pix-pass] settle-pending list error:", error);
     return { ...summary, errors: 1 };
   }
+  const sweepBeforeMs =
+    now.getTime() - PIX_PASS_SWEEP_QR_DEAD_MINUTES * 60 * 1000;
+  const sweepableTxids: string[] = [];
   for (const pass of data as PixPassRow[]) {
     summary.checked += 1;
     try {
@@ -648,11 +695,65 @@ export async function settlePendingPixPasses(
         summary.refunded += 1;
       } else {
         summary.stillPending += 1;
+        if (outcome.outcome === "not_verified" && outcome.reason === "not_paid") {
+          const qrMs = pass.qr_expires_at ? Date.parse(pass.qr_expires_at) : NaN;
+          if (Number.isFinite(qrMs) && qrMs < sweepBeforeMs) {
+            sweepableTxids.push(pass.txid);
+          }
+        }
       }
     } catch (err) {
       console.error("[pix-pass] settle-pending pass error:", pass.txid, err);
       summary.errors += 1;
       summary.stillPending += 1;
+    }
+  }
+
+  // Passada de estorno (A4): passes pagos recentes ainda válidos.
+  const refundSince = new Date(
+    now.getTime() - PIX_PASS_REFUND_CHECK_WINDOW_HOURS * 60 * 60 * 1000,
+  ).toISOString();
+  const { data: paidData, error: paidError } = await admin
+    .from("wifi_paid_passes")
+    .select(
+      "id, company_id, branch_id, plan_id, plan_name, duration_minutes, download_kbps, upload_kbps, amount_cents, psp_provider, psp_payment_id, txid, last_psp_sync_at, pix_payload, pix_qr_image, status, mac_address, ip_address, device_type, rescue_code, qr_expires_at, paid_at, created_at",
+    )
+    .eq("status", "paid")
+    .gte("paid_at", refundSince)
+    .gt("expires_at", now.toISOString())
+    .order("paid_at", { ascending: true })
+    .limit(limit);
+  if (paidError) {
+    console.error("[pix-pass] settle-pending paid list error:", paidError);
+    summary.errors += 1;
+  } else if (Array.isArray(paidData)) {
+    for (const pass of paidData as PixPassRow[]) {
+      summary.checked += 1;
+      try {
+        const outcome = await verifyRefund(admin, pass);
+        if (outcome.outcome === "refunded" || outcome.outcome === "duplicate") {
+          summary.refunded += 1;
+        }
+        // Pago e não estornado: nada a contar (não é "stillPending").
+      } catch (err) {
+        console.error("[pix-pass] settle-pending refund error:", pass.txid, err);
+        summary.errors += 1;
+      }
+    }
+  }
+
+  // Sweep (A5): expira os pendentes confirmados não pagos com QR morto.
+  if (sweepableTxids.length > 0) {
+    const { error: sweepError } = await admin
+      .from("wifi_paid_passes")
+      .update({ status: "expired", updated_at: now.toISOString() })
+      .eq("status", "pending")
+      .in("txid", sweepableTxids);
+    if (sweepError) {
+      console.error("[pix-pass] settle-pending sweep error:", sweepError);
+      summary.errors += 1;
+    } else {
+      summary.expired = sweepableTxids.length;
     }
   }
   return summary;

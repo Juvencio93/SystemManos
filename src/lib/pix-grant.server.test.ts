@@ -542,7 +542,7 @@ describe("grantPixPaid", () => {
     expect(admin._store.hotspot_access_grants[0].grant_kind).toBe("pix_paid");
   });
 
-  it("passe pendente ou MAC divergente → negada (MAC divergente aponta o resgate)", async () => {
+  it("passe pendente → negada", async () => {
     const pendingAdmin = makeFakeAdmin({
       passes: [passRow()],
       handoffs: [handoffRow()],
@@ -553,20 +553,58 @@ describe("grantPixPaid", () => {
       handoffId: "handoff-1",
     });
     expect(pending.outcome).toBe("denied");
+  });
 
-    const paidAdmin = makeFakeAdmin({
+  it("Fase 1 (A3): MAC do corpo divergente do handoff não nega — o grant sai para o MAC do handoff", async () => {
+    const admin = makeFakeAdmin({
       passes: [
         passRow({ status: "paid", paid_at: isoAgo(1000), expires_at: isoIn(3600 * 1000) }),
       ],
       handoffs: [handoffRow()],
     });
-    const wrongMac = await grantPixPaid(paidAdmin, {
+    const outcome = await grantPixPaid(admin, {
       txid: "MT00ABCDEF1234567890ABCDEF12",
       macAddress: NEW_MAC,
       handoffId: "handoff-1",
     });
-    expect(wrongMac.outcome).toBe("denied");
-    if (wrongMac.outcome === "denied") expect(wrongMac.reason).toBe("mac_mismatch");
+    expect(outcome.outcome).toBe("granted");
+    // O grant é do aparelho do handoff (MAC), não do corpo (NEW_MAC).
+    expect(admin._store.hotspot_access_grants[0].mac_address).toBe(MAC);
+  });
+
+  it("Fase 1 (A3): corpo com o MAC da vítima + handoff com o MAC do atacante → negada", async () => {
+    const admin = makeFakeAdmin({
+      passes: [
+        passRow({ status: "paid", paid_at: isoAgo(1000), expires_at: isoIn(3600 * 1000) }),
+      ],
+      handoffs: [handoffRow({ mac_address: NEW_MAC })],
+    });
+    const outcome = await grantPixPaid(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("denied");
+    if (outcome.outcome === "denied") expect(outcome.reason).toBe("mac_mismatch");
+    expect(admin._store.hotspot_access_grants).toHaveLength(0);
+  });
+});
+
+describe("grantPixGrace — Fase 1 (A3)", () => {
+  it("corpo com o MAC da vítima + handoff com o MAC do atacante → cortesia negada", async () => {
+    const admin = makeFakeAdmin({
+      passes: [passRow()],
+      configs: [graceConfigRow()],
+      handoffs: [handoffRow({ mac_address: NEW_MAC })],
+    });
+    const outcome = await grantPixGrace(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("denied");
+    if (outcome.outcome === "denied") expect(outcome.reason).toBe("mac_mismatch");
+    expect(admin._store.hotspot_access_grants).toHaveLength(0);
   });
 });
 
@@ -730,6 +768,22 @@ describe("redeemPixPass (trava 3)", () => {
     });
     expect(wrongBranch.outcome).toBe("denied");
     if (wrongBranch.outcome === "denied") expect(wrongBranch.reason).toBe("not_found");
+    expect(admin._store.wifi_paid_passes[0].mac_address).toBe(MAC);
+  });
+
+  it("Fase 1 (A2): código já usado não resgata de novo", async () => {
+    const admin = makeFakeAdmin({
+      passes: [paidPassWithCode({ rescue_code_used_at: isoAgo(60 * 1000) })],
+      handoffs: [handoffRow({ mac_address: NEW_MAC })],
+    });
+    const outcome = await redeemPixPass(admin, {
+      branchId: BRANCH_ID,
+      code: "K7M9P2X4",
+      macAddress: NEW_MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("denied");
+    if (outcome.outcome === "denied") expect(outcome.reason).toBe("code_already_used");
     expect(admin._store.wifi_paid_passes[0].mac_address).toBe(MAC);
   });
 

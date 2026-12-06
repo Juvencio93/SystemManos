@@ -108,6 +108,12 @@ function readHandoffCookie(cookieHeader: string | null): string | null {
  *
  * O MAC e o link-login-only vêm do handoff cativo (cookie) ou, como
  * retaguarda, dos parâmetros da URL (?mac=, ?link-login-only=).
+ *
+ * O código de resgate (Fase 1, A1) NÃO segue essa retaguarda: ele só é
+ * devolvido quando o MAC veio do handoff válido e bate com o do passe.
+ * O `?mac=` da URL basta para ACHAR o passe pago (e mostrar o tempo
+ * restante), mas nunca para ver o código — o MAC é visível na rede
+ * (ARP) e qualquer estranho no Wi-Fi copiaria o código da vítima.
  */
 async function getPaidPortalData(
   admin: any,
@@ -132,7 +138,8 @@ async function getPaidPortalData(
     handoff = await loadPixHandoff(admin, handoffId);
   }
 
-  const mac = normalizePixMac(handoff?.mac_address ?? undefined) ?? urlMac;
+  const handoffMac = normalizePixMac(handoff?.mac_address ?? undefined);
+  const mac = handoffMac ?? urlMac;
   const loginOnlyUrl = handoff?.login_only_url ?? urlLoginOnly;
   const hotspot: PaidPortalData["hotspot"] = {
     mac,
@@ -187,6 +194,12 @@ async function getPaidPortalData(
     }
     if (pass) {
       const expiresMs = pass.expires_at ? Date.parse(pass.expires_at) : NaN;
+      // A1: o código só vai para o aparelho do handoff — nunca para quem
+      // só passou `?mac=` na URL. Sem handoff (ou com MAC divergente), a
+      // tela mostra o tempo restante, sem o código.
+      const passMac = normalizePixMac(pass.mac_address ?? undefined);
+      const rescueCode =
+        handoffMac && passMac && handoffMac === passMac ? pass.rescue_code : null;
       activePaidPass = {
         txid: pass.txid,
         planName: pass.plan_name,
@@ -194,7 +207,7 @@ async function getPaidPortalData(
         passSecondsLeft: Number.isFinite(expiresMs)
           ? Math.max(0, Math.floor((expiresMs - now.getTime()) / 1000))
           : 0,
-        rescueCode: pass.rescue_code,
+        rescueCode,
       };
     }
   }

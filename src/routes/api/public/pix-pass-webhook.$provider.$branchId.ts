@@ -90,12 +90,17 @@ export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$br
           let signatureValid: boolean | null = null;
           if (provider === "lynxpix") {
             // LynxPix: HMAC-SHA256 de `${timestamp}.${corpo}` com o
-            // segredo do webhook (o mesmo segredo gerado no salvamento,
-            // cifrado aqui). Formato: t=<timestamp>,v1=<hmac>.
+            // segredo do webhook (`whsec_…` do painel da LynxPix, colado
+            // pelo dono na config — Fase 1, A6). Formato:
+            // t=<timestamp>,v1=<hmac>. O token gerado no salvamento
+            // (webhook_token_encrypted) NUNCA é esse segredo: validar
+            // contra ele sempre dava 401 e o webhook da LynxPix estava
+            // morto desde o dia 1. Sem whsec_ guardado, o evento segue
+            // como gatilho não-confiável e a prova continua sendo a API.
             let webhookSecret: string | null = null;
             try {
-              webhookSecret = config.webhook_token_encrypted
-                ? (decryptSecret(config.webhook_token_encrypted) as string | null)
+              webhookSecret = config.lynxpix_webhook_secret_encrypted
+                ? (decryptSecret(config.lynxpix_webhook_secret_encrypted) as string | null)
                 : null;
             } catch {
               webhookSecret = null;

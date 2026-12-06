@@ -298,8 +298,10 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
   const refreshStatus = useCallback(
     async (txid: string, force = false, silent = false): Promise<boolean> => {
       lastStatusCheckMs.current = Date.now();
+      // Handoff junto (Fase 1, A2): sem ele, o status volta sem o
+      // código de resgate — o txid sozinho não prova vínculo com o passe.
       const res = await getJson(
-        `/api/pix-pass/status?txid=${encodeURIComponent(txid)}${force ? "&force=1" : ""}`,
+        `/api/pix-pass/status?txid=${encodeURIComponent(txid)}${force ? "&force=1" : ""}${handoffId ? `&handoff=${encodeURIComponent(handoffId)}` : ""}`,
       );
       if (!res.ok) {
         if (res.error && !silent) toast.error(res.error);
@@ -340,7 +342,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       setWaitingQrSecondsLeft(data.qrSecondsLeft ?? null);
       return false;
     },
-    [],
+    [handoffId],
   );
 
   const pollTxid = qr?.txid ?? (view === "waiting" ? waitingTxid : null);

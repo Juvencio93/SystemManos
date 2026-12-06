@@ -70,6 +70,8 @@ export const PIX_GRANT_LEIGO_ERRORS = {
     "Muitas tentativas nesta unidade. Aguarde 15 minutos e tente de novo.",
   redeemWrongDevice:
     "Este pagamento está vinculado a outro aparelho. Use o código de resgate para transferir o acesso.",
+  redeemCodeUsed:
+    "Este código já foi usado para liberar um aparelho. Peça um novo código no local.",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -291,16 +293,21 @@ export async function grantPixGrace(
   if (pass.status !== "pending") {
     return { outcome: "denied", reason: "pass_not_pending", message: PIX_GRANT_LEIGO_ERRORS.graceUnavailablePass };
   }
-  if (pass.mac_address && normalizePixMac(pass.mac_address) !== mac) {
-    return { outcome: "denied", reason: "mac_mismatch", message: PIX_GRANT_LEIGO_ERRORS.graceUnavailablePass };
-  }
-
   const handoff = await loadPixHandoff(admin, input.handoffId);
   const loginUrl = handoff?.login_only_url ?? null;
   if (!handoff || !handoff.device_id || !loginUrl) {
     return { outcome: "denied", reason: "no_handoff", message: PIX_GRANT_LEIGO_ERRORS.noHandoff };
   }
   const effectiveMac = resolvePixHandoffMac(handoff, mac) ?? mac;
+  // Fase 1 (A3): o MAC que vale é o do handoff (da RB), não o do corpo —
+  // o corpo é input do cliente. Antes, a checagem usava o MAC do corpo e
+  // o grant saía para o MAC do handoff: um atacante passava o MAC da
+  // vítima no corpo e o próprio no handoff e levava a cortesia. Com o
+  // MAC efetivo, o grant só sai para o aparelho do handoff — e o RADIUS
+  // rejeita o login de outro MAC (Calling-Station-Id ≠ grant).
+  if (pass.mac_address && normalizePixMac(pass.mac_address) !== effectiveMac) {
+    return { outcome: "denied", reason: "mac_mismatch", message: PIX_GRANT_LEIGO_ERRORS.graceUnavailablePass };
+  }
 
   // 1 cortesia ativa por vez: replay idempotente (não conta de novo nem
   // cria segundo grant — o código já está na área de transferência).
@@ -446,15 +453,16 @@ export async function grantPixPaid(
   if (passSecondsLeft <= 0) {
     return { outcome: "denied", reason: "pass_expired", message: PIX_GRANT_LEIGO_ERRORS.graceUnavailablePass };
   }
-  if (pass.mac_address && normalizePixMac(pass.mac_address) !== mac) {
-    return { outcome: "denied", reason: "mac_mismatch", message: PIX_GRANT_LEIGO_ERRORS.redeemWrongDevice };
-  }
-
   const handoff = await loadPixHandoff(admin, input.handoffId);
   if (!handoff || !handoff.device_id || !handoff.login_only_url) {
     return { outcome: "denied", reason: "no_handoff", message: PIX_GRANT_LEIGO_ERRORS.noHandoff };
   }
   const effectiveMac = resolvePixHandoffMac(handoff, mac) ?? mac;
+  // Fase 1 (A3): como na cortesia — o passe é checado contra o MAC
+  // efetivo (do handoff), não contra o MAC do corpo.
+  if (pass.mac_address && normalizePixMac(pass.mac_address) !== effectiveMac) {
+    return { outcome: "denied", reason: "mac_mismatch", message: PIX_GRANT_LEIGO_ERRORS.redeemWrongDevice };
+  }
 
   let login: HotspotLogin;
   try {
@@ -580,7 +588,7 @@ export async function redeemPixPass(
   const { data: passData, error: passError } = await admin
     .from("wifi_paid_passes")
     .select(
-      "id, company_id, branch_id, plan_name, download_kbps, upload_kbps, status, mac_address, rescue_code, expires_at",
+      "id, company_id, branch_id, plan_name, download_kbps, upload_kbps, status, mac_address, rescue_code, rescue_code_used_at, expires_at",
     )
     .eq("branch_id", input.branchId)
     .eq("rescue_code", code)
@@ -602,6 +610,13 @@ export async function redeemPixPass(
       return { outcome: "denied", reason: "branch_blocked", message: PIX_GRANT_LEIGO_ERRORS.redeemBlockedBranch };
     }
     return { outcome: "denied", reason: "not_found", message: PIX_GRANT_LEIGO_ERRORS.redeemNotFound };
+  }
+
+  // Fase 1 (A2): código de uso único — o mesmo código não transfere o
+  // passe duas vezes. Quem trocou de aparelho de novo pede um código novo
+  // no painel do dono (botão "gerar novo código" no relatório).
+  if (pass.rescue_code_used_at) {
+    return { outcome: "denied", reason: "code_already_used", message: PIX_GRANT_LEIGO_ERRORS.redeemCodeUsed };
   }
 
   const oldMac = normalizePixMac(pass.mac_address ?? undefined);

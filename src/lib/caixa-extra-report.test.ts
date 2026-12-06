@@ -82,6 +82,7 @@ describe("summarizeCaixaExtraSalesReport", () => {
       planName: "Help-Me!",
       amountCents: 400,
       rescueCode: null,
+      passId: "pass-1",
     });
     expect(report.recentSales[4]?.planName).toBe("Help-Me!");
   });
@@ -101,6 +102,7 @@ describe("summarizeCaixaExtraSalesReport", () => {
       planName: "Help-Me!",
       amountCents: 400,
       rescueCode: "3ZKMU8SR",
+      passId: "pass-1",
     });
   });
 
