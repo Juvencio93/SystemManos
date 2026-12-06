@@ -18,7 +18,7 @@ import {
   type HotspotLogin,
 } from "@/lib/hotspot-access.server";
 import { normalizeUrl } from "@/lib/url-utils";
-import { getBranchPixMode } from "@/lib/pix-radius.server";
+import { getPortalPixMode, type PaidModeSource } from "@/lib/pix-radius.server";
 import {
   findActivePixPassForMac,
   normalizePixMac,
@@ -38,6 +38,13 @@ export type PaidPortalPlan = {
 export type PaidPortalData = {
   mode: "gratis" | "pago";
   branchId: string | null;
+  /**
+   * Origem do modo pago: "manual" (dono ligou a cobrança — pago 24h) ou
+   * "auto" (agenda: pago fora do horário de funcionamento). null no
+   * grátis. O portal só mostra "Wi-Fi grátis em horário de
+   * funcionamento" quando é "auto" — no manual a frase seria mentira.
+   */
+  paidSource: PaidModeSource;
   /** Só os planos ativos da filial (na tela de compra não aparece inativo). */
   plans: PaidPortalPlan[];
   /** Modo pago sem plano ativo: o portal pago informa "vendas pausadas". */
@@ -65,6 +72,7 @@ export type PaidPortalData = {
 const EMPTY_PAID_DATA: PaidPortalData = {
   mode: "gratis",
   branchId: null,
+  paidSource: null,
   plans: [],
   salesPaused: false,
   hotspot: { mac: null, loginOnlyUrl: null, handoffId: null, captiveReturn: false },
@@ -87,10 +95,14 @@ function readHandoffCookie(cookieHeader: string | null): string | null {
 }
 
 /**
- * Caixa Extra v1 (PR 3, §6.1): decide o modo da filial e monta os dados
- * do portal pago. Fail-open: qualquer falha (config ausente, PSP não
- * validado, banco indisponível) devolve GRÁTIS — o portal gratuito
- * continua funcionando exatamente como hoje.
+ * Caixa Extra v1 (PR 3, §6.1): decide o modo do alvo do portal e monta
+ * os dados do portal pago. Fail-open: qualquer falha (config ausente,
+ * PSP não validado, banco indisponível) devolve GRÁTIS — o portal
+ * gratuito continua funcionando exatamente como hoje.
+ *
+ * Empresa (matriz cadastrada sem filial separada) usa a config e os
+ * planos da filial sede — o portal da empresa vende como se fosse o
+ * da sede. Filial usa a própria config. Evento nunca vende.
  *
  * O MAC e o link-login-only vêm do handoff cativo (cookie) ou, como
  * retaguarda, dos parâmetros da URL (?mac=, ?link-login-only=).
@@ -100,8 +112,6 @@ async function getPaidPortalData(
   target: { kind: string; id: string; companyId: string },
   request: Request | undefined,
 ): Promise<PaidPortalData> {
-  if (target.kind !== "branch") return { ...EMPTY_PAID_DATA };
-  const branchId = target.id;
   const now = new Date();
 
   let handoff: PixHandoffRow | null = null;
@@ -129,8 +139,8 @@ async function getPaidPortalData(
     captiveReturn: Boolean(handoff),
   };
 
-  const { mode } = await getBranchPixMode(admin, branchId, now);
-  if (mode !== "pago") {
+  const { mode, branchId, paidSource } = await getPortalPixMode(admin, target, now);
+  if (!branchId || mode !== "pago") {
     return { ...EMPTY_PAID_DATA, branchId, hotspot };
   }
 
@@ -171,6 +181,7 @@ async function getPaidPortalData(
   return {
     mode: "pago",
     branchId,
+    paidSource,
     plans,
     salesPaused: plans.length === 0,
     hotspot,

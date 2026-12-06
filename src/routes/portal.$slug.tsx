@@ -67,11 +67,19 @@ export const Route = createFileRoute("/portal/$slug")({
     }
   },
   head: ({ loaderData }) => {
+    // Caixa Extra: no modo pago o título da aba mostra "Wi-Fi Pago" —
+    // a aba dizia "Wi-Fi Grátis" mesmo na tela de compra.
+    const isPaid =
+      loaderData &&
+      "paid" in loaderData &&
+      loaderData.paid?.mode === "pago";
     const title = loaderData
-      ? `${loaderData.companyName} | Wi-Fi Grátis`
+      ? `${loaderData.companyName} | ${isPaid ? "Wi-Fi Pago" : "Wi-Fi Grátis"}`
       : "Portal Wi-Fi indisponivel | Manos Tech";
     const description = loaderData
-      ? `Conecte-se gratuitamente ao Wi-Fi de ${loaderData.companyName}. Cadastro rápido com consentimento LGPD.`
+      ? isPaid
+        ? `Wi-Fi pago de ${loaderData.companyName}: escolha um plano e pague com PIX. Sem cadastro, sem aplicativo.`
+        : `Conecte-se gratuitamente ao Wi-Fi de ${loaderData.companyName}. Cadastro rápido com consentimento LGPD.`
       : "Este portal Wi-Fi não está disponível neste momento.";
     return {
       meta: [
