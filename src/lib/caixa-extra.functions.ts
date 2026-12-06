@@ -45,13 +45,15 @@ import {
 } from "@/lib/caixa-extra-report";
 import { decryptSecret, encryptSecret, maskStoredSecret } from "@/lib/crypto.server";
 import { getBranchDisplayName, getCompanyDisplayName } from "@/lib/name-utils";
-import { getPixPspAdapter, pixPassWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
+import { getPixPspAdapter, pixPassWebhookUrl, pixPspShortLabel, type PixPspProvider } from "@/lib/pix-psp";
 import { DEFAULT_PAID_PLANS } from "@/lib/pix-default-plans";
 import {
   assertPlanAmountForBranch,
   findPixPassByTxid,
+  findStuckPendingPixPasses,
   isValidPixTxid,
   verifyAndSettlePixPass,
+  type StuckPendingPixPass,
 } from "@/lib/pix-pass.server";
 import {
   interpretPixSettleHealth,
@@ -663,6 +665,105 @@ export function assertLynxPixProductionMode(
   }
 }
 
+/**
+ * Mesma guarda da LynxPix (C1), para o Mercado Pago: token de testes
+ * (`TEST-…`) valida na API, mas não recebe PIX de verdade — salvar como
+ * ativo venderia QRs impagáveis. A recusa é aqui, no salvamento e na
+ * ativação manual, sem tocar na config já salva.
+ */
+export function assertMercadoPagoProductionMode(provider: string, accessToken: string): void {
+  if (provider === "mercadopago" && accessToken.trim().startsWith("TEST-")) {
+    throw new Error(
+      "Essa chave do Mercado Pago é de testes — ela não recebe PIX de verdade. Cole a chave de produção (começa com APP_USR-…) para vender.",
+    );
+  }
+}
+
+function onlyDigits(value: string | null | undefined): string {
+  return String(value ?? "").replace(/\D/g, "");
+}
+
+/**
+ * Asaas sem documento da empresa: o cliente Asaas da cobrança é a EMPRESA
+ * (documento da filial, ou da empresa quando a filial não tem um próprio)
+ * — sem ele, `createPixCharge` lança `missingCompanyDocument` e o QR nem
+ * é gerado. Uma config Asaas pode estar `active` e falhar na 1ª venda.
+ * A recusa é aqui, no salvamento, dizendo qual documento falta e onde
+ * cadastrar.
+ */
+export async function assertAsaasCompanyDocument(admin: any, scope: Scope): Promise<void> {
+  const { data: branch } = await admin
+    .from("branches")
+    .select("document")
+    .eq("id", scope.branchId)
+    .maybeSingle();
+  let document = (branch as { document?: string | null } | null)?.document ?? null;
+  if (!onlyDigits(document)) {
+    const { data: company } = await admin
+      .from("companies")
+      .select("document")
+      .eq("id", scope.companyId)
+      .maybeSingle();
+    document = (company as { document?: string | null } | null)?.document ?? null;
+  }
+  if (!onlyDigits(document)) {
+    throw new Error(
+      "Falta o documento da empresa (CPF ou CNPJ) para gerar o PIX com o Asaas. Cadastre o documento no cadastro da empresa ou da filial e salve o recebimento de novo.",
+    );
+  }
+}
+
+/** Janela de baixa em horas — espelho de PIX_PASS_SETTLE_WINDOW_HOURS
+ * (`pix-pass.server.ts`): a troca de PSP só é bloqueada pelos passes que
+ * a baixa ainda pode confirmar. Manter os dois iguais. O espelho existe
+ * porque este guarda é função comum exportada do `.functions.ts` e não
+ * pode importar a constante `.server` (o build do cliente quebra). */
+const PIX_PASS_SETTLE_WINDOW_HOURS_MIRROR = 24;
+
+/**
+ * Troca de PSP com vendas aguardando confirmação: a baixa do PSP antigo
+ * morre em `config_unavailable` (o token atual é do PSP novo) e o
+ * pagamento pago nunca confirma — expira em 24 h sem baixar, sem alerta.
+ * A troca é bloqueada enquanto houver passes `pending` do PSP antigo na
+ * janela de baixa. Config antiga já inativa/sem token não trava: a troca
+ * é a saída, não o problema (esses passes já estão órfãos e o relatório
+ * mostra o alerta).
+ */
+export async function assertNoPendingPassesOnPspSwitch(
+  admin: any,
+  scope: Scope,
+  existing: { psp_provider: PixPspProvider | string | null; status: string } | null,
+  newProvider: PixPspProvider,
+): Promise<void> {
+  if (!existing || existing.psp_provider === newProvider) return;
+  if (existing.status !== "active") return;
+  const since = new Date(
+    Date.now() - PIX_PASS_SETTLE_WINDOW_HOURS_MIRROR * 60 * 60 * 1000,
+  ).toISOString();
+  const { data, error } = await admin
+    .from("wifi_paid_passes")
+    .select("id")
+    .eq("branch_id", scope.branchId)
+    .eq("status", "pending")
+    .eq("psp_provider", existing.psp_provider)
+    .gte("created_at", since)
+    .limit(100);
+  if (error) {
+    // Sem a tabela, não há passes — nada a bloquear. Outro erro de
+    // leitura não pode órfã vendas em silêncio: trava com mensagem leiga.
+    if (isMissingCaixaExtraTable(error)) return;
+    throw new Error(
+      "Não foi possível verificar as vendas aguardando confirmação. Tente de novo.",
+    );
+  }
+  const count = Array.isArray(data) ? data.length : 0;
+  if (count === 0) return;
+  const label = pixPspShortLabel(existing.psp_provider);
+  throw new Error(
+    `Ainda há ${count} ${count === 1 ? "venda aguardando" : "vendas aguardando"} confirmação no ${label}. Trocar o recebimento agora deixaria esse pagamento sem confirmar — o dinheiro entraria no banco, mas o Wi-Fi não liberaria. Aguarde a confirmação ou a expiração e tente de novo.`,
+  );
+}
+
 export const saveBranchPixConfig = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((data: unknown) => parseOrFriendlyError(savePixConfigSchema, data))
@@ -676,6 +777,10 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
 
     const existing = await findPixConfig(admin, scope);
 
+    // Troca de PSP com vendas aguardando: a baixa do PSP antigo morre
+    // (config_unavailable) e o pagamento pago nunca confirma.
+    await assertNoPendingPassesOnPspSwitch(admin, scope, existing, data.provider);
+
     // Token novo vazio/ausente + config existente = preservar o cifrado.
     let effectiveToken: string | null = data.accessToken;
     if (!effectiveToken && existing?.access_token_encrypted) {
@@ -687,6 +792,11 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     }
     if (!effectiveToken) {
       throw new Error("Informe o token de acesso do PSP.");
+    }
+
+    // Asaas sem documento da empresa: o QR nem seria gerado na 1ª venda.
+    if (data.provider === "asaas") {
+      await assertAsaasCompanyDocument(admin, scope);
     }
 
     // Validação ativa OBRIGATÓRIA (§8.5, timeout 15 s). Falha em qualquer
@@ -723,6 +833,8 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     // Fase 0 (auditoria C1): chave de testes não vende. Recusa sem
     // marcar erro na config existente (ela continua valendo).
     assertLynxPixProductionMode(data.provider, validationMode);
+    // Mesma guarda para o Mercado Pago: token TEST- valida, mas não vende.
+    assertMercadoPagoProductionMode(data.provider, effectiveToken);
 
     // Webhook: token novo a cada salvamento (32 bytes hex). A URL pública é
     // a da rota real (`/api/public/pix-pass-webhook/<provider>/<branchId>`,
@@ -905,6 +1017,10 @@ export const activateMercadoPagoPixConfig = createServerFn({ method: "POST" })
     if (!accessToken) {
       throw new Error("Informe o token de acesso do Mercado Pago antes de ativar.");
     }
+
+    // Token de testes não vende — a ativação não pode reativar uma
+    // config que nunca receberia PIX de verdade.
+    assertMercadoPagoProductionMode("mercadopago", accessToken);
 
     const adapter = getPixPspAdapter("mercadopago");
     let validation: { ok: true; mode?: "test" | "live" } | { ok: false; error: string };
@@ -1441,6 +1557,10 @@ export const listCaixaExtraOverview = createServerFn({ method: "GET" })
 export type CaixaExtraSalesReportResponse = {
   report: CaixaExtraReport;
   timezone: string;
+  /** Vendas presas em `config_unavailable`: a baixa automática nunca vai
+   * confirmá-las com a config atual (PSP trocado, config inativa ou sem
+   * token). O relatório mostra o alerta com o dado que já existe. */
+  stuckPendingPasses: StuckPendingPixPass[];
 };
 
 /**
@@ -1486,7 +1606,7 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
         .maybeSingle(),
       admin
         .from("branch_pix_configs")
-        .select("timezone")
+        .select("timezone, psp_provider, status, access_token_encrypted")
         .eq("branch_id", data.branchId)
         .maybeSingle(),
     ]);
@@ -1520,6 +1640,7 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
         return {
           report: summarizeCaixaExtraSalesReport({ charges: [], passes: [], timezone }),
           timezone,
+          stuckPendingPasses: [],
         };
       }
       throw new Error("Não foi possível carregar o relatório de vendas.");
@@ -1569,6 +1690,7 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
         return {
           report: summarizeCaixaExtraSalesReport({ charges: [], passes: [], timezone }),
           timezone,
+          stuckPendingPasses: [],
         };
       }
       throw new Error("Não foi possível carregar o relatório de vendas.");
@@ -1606,7 +1728,15 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
       }))),
       timezone,
     });
-    return { report, timezone };
+    // Vendas presas em `config_unavailable`: a baixa automática nunca vai
+    // confirmá-las com a config atual. Nunca quebra o relatório — sem
+    // dado, o alerta some.
+    const stuckPendingPasses = await findStuckPendingPixPasses(
+      admin,
+      data.branchId,
+      config ?? null,
+    );
+    return { report, timezone, stuckPendingPasses };
   });
 
 // ---------------------------------------------------------------------------

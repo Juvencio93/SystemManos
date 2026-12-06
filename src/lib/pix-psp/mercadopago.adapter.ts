@@ -217,6 +217,11 @@ export class MercadoPagoPixPspAdapter implements PixPspAdapter {
         status: mapMercadoPagoPaymentStatus(payment?.status),
         amountCents: amount === null ? null : Math.round(amount * 100),
         txid: typeof payment?.external_reference === "string" ? payment.external_reference : null,
+        // Hora da aprovação no Mercado Pago (`date_approved`): sem ela
+        // a venda conta no dia da baixa, não no dia do pagamento
+        // (Fase 3, B11). Ausente (ainda não aprovado) vira null e o
+        // motor usa a hora da baixa.
+        paidAt: typeof payment?.date_approved === "string" ? payment.date_approved : null,
       };
     } catch {
       throw new Error(PIX_PSP_LEIGO_ERRORS.statusFailed);

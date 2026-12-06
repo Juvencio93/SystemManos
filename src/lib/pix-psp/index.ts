@@ -65,6 +65,21 @@ export function getPixPspAdapter(provider: PixPspProvider): PixPspAdapter {
   }
 }
 
+export function pixPspShortLabel(provider: PixPspProvider | string | null): string {
+  switch (provider) {
+    case "asaas":
+      return "Asaas";
+    case "mercadopago":
+      return "Mercado Pago";
+    case "lynxpix":
+      return "LynxPix";
+    case "efi":
+      return "EFI Bank";
+    default:
+      return "o recebimento";
+  }
+}
+
 /**
  * Valor mínimo da cobrança por PSP, em centavos (Fase 3, item 19 — M11).
  * Só a LynxPix tem mínimo documentado no adapter (R$ 2,00); Asaas e

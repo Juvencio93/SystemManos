@@ -37,6 +37,7 @@ import { decryptSecret } from "@/lib/crypto.server";
 import {
   getPixPspAdapter,
   normalizePixKeyForComparison,
+  pixPspShortLabel,
   validatePlanAmountForPsp,
   type PixPaymentCheck,
   type PixPspProvider,
@@ -356,6 +357,69 @@ export async function findBranchPixConfig(
   return (data as BranchPixConfigRow | null) ?? null;
 }
 
+export type StuckPendingPixPass = {
+  txid: string;
+  planName: string | null;
+  amountCents: number;
+  createdAt: string;
+  /** PSP da venda — o antigo, quando a filial trocou de PSP. */
+  oldProvider: PixPspProvider;
+  oldProviderLabel: string;
+};
+
+/**
+ * Passes `pending` que a baixa automática nunca vai confirmar porque a
+ * configuração atual não tem como consultá-los — o mesmo motivo
+ * `config_unavailable` do `loadPspAccessToken`: sem config, config
+ * inativa/sem token, ou PSP da venda diferente do PSP atual da filial
+ * (troca de PSP órfã). A condição é lida das colunas que já existem
+ * (nenhum campo novo no banco) e só vale na janela de baixa (24 h):
+ * fora dela o passe já não baixa mais.
+ */
+export async function findStuckPendingPixPasses(
+  admin: any,
+  branchId: string,
+  config: {
+    psp_provider: PixPspProvider | string | null;
+    status: string;
+    access_token_encrypted: string | null;
+  } | null,
+): Promise<StuckPendingPixPass[]> {
+  const since = new Date(
+    Date.now() - PIX_PASS_SETTLE_WINDOW_HOURS * 60 * 60 * 1000,
+  ).toISOString();
+  const { data, error } = await admin
+    .from("wifi_paid_passes")
+    .select("txid, plan_name, amount_cents, created_at, psp_provider")
+    .eq("branch_id", branchId)
+    .eq("status", "pending")
+    .gte("created_at", since)
+    .order("created_at", { ascending: false })
+    .limit(50);
+  if (error || !Array.isArray(data)) return [];
+  const stuck = (
+    data as {
+      txid: string;
+      plan_name: string | null;
+      amount_cents: number;
+      created_at: string;
+      psp_provider: PixPspProvider;
+    }[]
+  ).filter((pass) => {
+    if (!config) return true;
+    if (config.status !== "active" || !config.access_token_encrypted) return true;
+    return pass.psp_provider !== config.psp_provider;
+  });
+  return stuck.map((pass) => ({
+    txid: pass.txid,
+    planName: pass.plan_name,
+    amountCents: pass.amount_cents,
+    createdAt: pass.created_at,
+    oldProvider: pass.psp_provider,
+    oldProviderLabel: pixPspShortLabel(pass.psp_provider),
+  }));
+}
+
 /** Confere o mínimo do PSP ativo da filial ao salvar o plano (Fase 3,
  * item 19 — M11). Sem config de recebimento, não há PSP ativo — nada a
  * validar (o plano pode ser criado antes de configurar o recebimento).
@@ -593,9 +657,14 @@ export function checkPixPaymentMatchesPass(
 
 /**
  * Confere a chave PIX de destino devolvida pela API do PSP contra a chave
- * da filial (trava 2). Só a LynxPix devolve a chave hoje; sem dado de um
- * dos lados, não há o que conferir e a prova continua sendo a consulta
- * na conta do estabelecimento daquela filial.
+ * da filial (trava 2). LIMITAÇÃO ACEITA (não é um bug de um adapter):
+ * NENHUM adapter devolve a chave no `verifyPayment` hoje — Asaas,
+ * Mercado Pago e LynxPix devolvem `pixKey: null` e a LynxPix nem tem
+ * endpoint para listar chaves. Com um dos lados nulo, esta função
+ * devolve true e a conferência não acontece: a prova real da baixa é a
+ * consulta com o token da conta do estabelecimento daquela filial +
+ * valor exato + txid. Se um PSP passar a devolver a chave, a conferência
+ * volta a valer sozinha, sem mudar o motor.
  */
 export function checkPixKeyMatches(
   check: PixPaymentCheck,

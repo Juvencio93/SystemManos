@@ -108,6 +108,7 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
 
   const report = reportQuery.data?.report;
   const health = healthQuery.data;
+  const stuckPendingPasses = reportQuery.data?.stuckPendingPasses ?? [];
 
   async function runCheckPayment() {
     if (!checkTxid.trim() || checking) return;
@@ -251,6 +252,51 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
             <p className="text-sm">
               <span className="font-semibold">Confirmação automática: </span>
               {health.message}
+            </p>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {stuckPendingPasses.length > 0 ? (
+        <Card className="glass-panel border-red-400/30">
+          <CardContent className="py-3">
+            <p className="text-sm font-semibold text-red-300">
+              {stuckPendingPasses.length === 1
+                ? "1 venda aguardando confirmação — o recebimento atual não consegue confirmá-la"
+                : `${stuckPendingPasses.length} vendas aguardando confirmação — o recebimento atual não consegue confirmá-las`}
+            </p>
+            <ul className="mt-2 divide-y divide-white/5">
+              {stuckPendingPasses.map((pass) => (
+                <li
+                  key={pass.txid}
+                  className="flex items-center justify-between gap-2 py-2 text-sm"
+                >
+                  <span>
+                    <span className="font-medium">{pass.planName ?? "Plano"}</span>{" "}
+                    <span className="text-muted-foreground">
+                      · {pass.oldProviderLabel} ·{" "}
+                      {new Date(pass.createdAt).toLocaleString("pt-BR", {
+                        day: "2-digit",
+                        month: "2-digit",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                    <span className="mt-0.5 block font-mono text-xs text-muted-foreground">
+                      {pass.txid}
+                    </span>
+                  </span>
+                  <span className="font-display font-bold text-red-300">
+                    {formatBRL(pass.amountCents)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-sm text-muted-foreground">
+              Essas vendas foram feitas no recebimento antigo e o sistema não
+              consegue confirmar o pagamento com a configuração atual. Volte o
+              recebimento para o PSP da venda, com o token dele, para a
+              confirmação automática liberar — ou aguarde a expiração do código.
             </p>
           </CardContent>
         </Card>
