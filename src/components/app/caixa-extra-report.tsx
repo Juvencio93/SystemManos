@@ -174,7 +174,7 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
         </CardHeader>
         <CardContent>
           <ResponsiveContainer width="100%" height={200}>
-            <BarChart data={dailyData} margin={{ top: 8, right: 8, bottom: 0, left: -12 }}>
+            <BarChart data={dailyData} margin={{ top: 20, right: 8, bottom: 0, left: -12 }}>
               <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
               <XAxis
                 dataKey="label"
@@ -187,7 +187,7 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
                 tickLine={false}
                 axisLine={false}
                 ticks={dailyTicks}
-                domain={[0, Math.max(dailyDomainMax, 1)]}
+                domain={[0, Math.max(dailyDomainMax * 1.15, 1)]}
                 tickFormatter={(value: number) => `R$ ${(value / 100).toFixed(0)}`}
                 allowDecimals={false}
               />
@@ -222,7 +222,7 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
           </CardHeader>
           <CardContent>
             <ResponsiveContainer width="100%" height={180}>
-              <BarChart data={report.hourlySeries} margin={{ top: 8, right: 8, bottom: 0, left: -16 }}>
+              <BarChart data={report.hourlySeries} margin={{ top: 20, right: 8, bottom: 0, left: -16 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
                 <XAxis
                   dataKey="hour"
@@ -237,7 +237,7 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
                   tickLine={false}
                   axisLine={false}
                   ticks={countAxisTicks(maxHourlySales)}
-                  domain={[0, Math.max(maxHourlySales, 1)]}
+                  domain={[0, Math.max(maxHourlySales + 0.5, 1)]}
                   allowDecimals={false}
                 />
                 <ReTooltip
