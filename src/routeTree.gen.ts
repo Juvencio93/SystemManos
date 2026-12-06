@@ -74,6 +74,7 @@ import { Route as ApiPublicHotspotEntryRouteImport } from './routes/api/public/h
 import { Route as ApiPublicMarketingCrmSummaryRouteImport } from './routes/api/public/marketing-crm-summary'
 import { Route as ApiPublicOperationalJobRouteImport } from './routes/api/public/operational-job'
 import { Route as ApiPublicPagbankWebhookV1RouteImport } from './routes/api/public/pagbank-webhook-v1'
+import { Route as ApiPublicPixPassSettlePendingRouteImport } from './routes/api/public/pix-pass-settle-pending'
 import { Route as ApiPublicResellerBillingRenewalRouteImport } from './routes/api/public/reseller-billing-renewal'
 import { Route as ApiPublicStorageOrphanSweepRouteImport } from './routes/api/public/storage-orphan-sweep'
 import { Route as ApiPublicTelegramOperationalWebhookRouteImport } from './routes/api/public/telegram-operational-webhook'
@@ -433,6 +434,12 @@ const ApiPublicPagbankWebhookV1Route =
     path: '/api/public/pagbank-webhook-v1',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiPublicPixPassSettlePendingRoute =
+  ApiPublicPixPassSettlePendingRouteImport.update({
+    id: '/api/public/pix-pass-settle-pending',
+    path: '/api/public/pix-pass-settle-pending',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const ApiPublicResellerBillingRenewalRoute =
   ApiPublicResellerBillingRenewalRouteImport.update({
     id: '/api/public/reseller-billing-renewal',
@@ -538,6 +545,7 @@ export interface FileRoutesByFullPath {
   '/api/public/marketing-crm-summary': typeof ApiPublicMarketingCrmSummaryRoute
   '/api/public/operational-job': typeof ApiPublicOperationalJobRoute
   '/api/public/pagbank-webhook-v1': typeof ApiPublicPagbankWebhookV1Route
+  '/api/public/pix-pass-settle-pending': typeof ApiPublicPixPassSettlePendingRoute
   '/api/public/reseller-billing-renewal': typeof ApiPublicResellerBillingRenewalRoute
   '/api/public/storage-orphan-sweep': typeof ApiPublicStorageOrphanSweepRoute
   '/api/public/telegram-operational-webhook': typeof ApiPublicTelegramOperationalWebhookRoute
@@ -610,6 +618,7 @@ export interface FileRoutesByTo {
   '/api/public/marketing-crm-summary': typeof ApiPublicMarketingCrmSummaryRoute
   '/api/public/operational-job': typeof ApiPublicOperationalJobRoute
   '/api/public/pagbank-webhook-v1': typeof ApiPublicPagbankWebhookV1Route
+  '/api/public/pix-pass-settle-pending': typeof ApiPublicPixPassSettlePendingRoute
   '/api/public/reseller-billing-renewal': typeof ApiPublicResellerBillingRenewalRoute
   '/api/public/storage-orphan-sweep': typeof ApiPublicStorageOrphanSweepRoute
   '/api/public/telegram-operational-webhook': typeof ApiPublicTelegramOperationalWebhookRoute
@@ -685,6 +694,7 @@ export interface FileRoutesById {
   '/api/public/marketing-crm-summary': typeof ApiPublicMarketingCrmSummaryRoute
   '/api/public/operational-job': typeof ApiPublicOperationalJobRoute
   '/api/public/pagbank-webhook-v1': typeof ApiPublicPagbankWebhookV1Route
+  '/api/public/pix-pass-settle-pending': typeof ApiPublicPixPassSettlePendingRoute
   '/api/public/reseller-billing-renewal': typeof ApiPublicResellerBillingRenewalRoute
   '/api/public/storage-orphan-sweep': typeof ApiPublicStorageOrphanSweepRoute
   '/api/public/telegram-operational-webhook': typeof ApiPublicTelegramOperationalWebhookRoute
@@ -760,6 +770,7 @@ export interface FileRouteTypes {
     | '/api/public/marketing-crm-summary'
     | '/api/public/operational-job'
     | '/api/public/pagbank-webhook-v1'
+    | '/api/public/pix-pass-settle-pending'
     | '/api/public/reseller-billing-renewal'
     | '/api/public/storage-orphan-sweep'
     | '/api/public/telegram-operational-webhook'
@@ -832,6 +843,7 @@ export interface FileRouteTypes {
     | '/api/public/marketing-crm-summary'
     | '/api/public/operational-job'
     | '/api/public/pagbank-webhook-v1'
+    | '/api/public/pix-pass-settle-pending'
     | '/api/public/reseller-billing-renewal'
     | '/api/public/storage-orphan-sweep'
     | '/api/public/telegram-operational-webhook'
@@ -906,6 +918,7 @@ export interface FileRouteTypes {
     | '/api/public/marketing-crm-summary'
     | '/api/public/operational-job'
     | '/api/public/pagbank-webhook-v1'
+    | '/api/public/pix-pass-settle-pending'
     | '/api/public/reseller-billing-renewal'
     | '/api/public/storage-orphan-sweep'
     | '/api/public/telegram-operational-webhook'
@@ -953,6 +966,7 @@ export interface RootRouteChildren {
   ApiPublicMarketingCrmSummaryRoute: typeof ApiPublicMarketingCrmSummaryRoute
   ApiPublicOperationalJobRoute: typeof ApiPublicOperationalJobRoute
   ApiPublicPagbankWebhookV1Route: typeof ApiPublicPagbankWebhookV1Route
+  ApiPublicPixPassSettlePendingRoute: typeof ApiPublicPixPassSettlePendingRoute
   ApiPublicResellerBillingRenewalRoute: typeof ApiPublicResellerBillingRenewalRoute
   ApiPublicStorageOrphanSweepRoute: typeof ApiPublicStorageOrphanSweepRoute
   ApiPublicTelegramOperationalWebhookRoute: typeof ApiPublicTelegramOperationalWebhookRoute
@@ -1418,6 +1432,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiPublicPagbankWebhookV1RouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/public/pix-pass-settle-pending': {
+      id: '/api/public/pix-pass-settle-pending'
+      path: '/api/public/pix-pass-settle-pending'
+      fullPath: '/api/public/pix-pass-settle-pending'
+      preLoaderRoute: typeof ApiPublicPixPassSettlePendingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/reseller-billing-renewal': {
       id: '/api/public/reseller-billing-renewal'
       path: '/api/public/reseller-billing-renewal'
@@ -1593,6 +1614,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiPublicMarketingCrmSummaryRoute: ApiPublicMarketingCrmSummaryRoute,
   ApiPublicOperationalJobRoute: ApiPublicOperationalJobRoute,
   ApiPublicPagbankWebhookV1Route: ApiPublicPagbankWebhookV1Route,
+  ApiPublicPixPassSettlePendingRoute: ApiPublicPixPassSettlePendingRoute,
   ApiPublicResellerBillingRenewalRoute: ApiPublicResellerBillingRenewalRoute,
   ApiPublicStorageOrphanSweepRoute: ApiPublicStorageOrphanSweepRoute,
   ApiPublicTelegramOperationalWebhookRoute:

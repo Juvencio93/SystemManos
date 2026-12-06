@@ -81,8 +81,27 @@ describe("summarizeCaixaExtraSalesReport", () => {
       paidAt: "2026-12-06T02:57:00.000Z",
       planName: "Help-Me!",
       amountCents: 400,
+      rescueCode: null,
     });
     expect(report.recentSales[4]?.planName).toBe("Help-Me!");
+  });
+
+  it("leva o código de resgate para as últimas vendas", () => {
+    const report = summarizeCaixaExtraSalesReport({
+      now: NOW,
+      timezone: "America/Sao_Paulo",
+      passes: [
+        { id: "pass-1", planName: "Help-Me!", paidAt: "2026-12-06T02:57:00.000Z", rescueCode: "3ZKMU8SR" },
+      ],
+      charges: [{ passId: "pass-1", amountCents: 400, paidAt: "2026-12-06T02:57:00.000Z" }],
+    });
+    expect(report.recentSales).toHaveLength(1);
+    expect(report.recentSales[0]).toEqual({
+      paidAt: "2026-12-06T02:57:00.000Z",
+      planName: "Help-Me!",
+      amountCents: 400,
+      rescueCode: "3ZKMU8SR",
+    });
   });
 
   it("usa o paid_at do passe quando a cobrança não tem o campo", () => {

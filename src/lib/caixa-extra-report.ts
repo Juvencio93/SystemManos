@@ -27,6 +27,8 @@ export type CaixaExtraReportPass = {
   id: string;
   planName: string | null;
   paidAt: string | null;
+  /** Código de resgate do passe (só existe após a baixa do pagamento). */
+  rescueCode?: string | null;
 };
 
 export type CaixaExtraReportInput = {
@@ -55,6 +57,8 @@ export type CaixaExtraReportSale = {
   paidAt: string;
   planName: string | null;
   amountCents: number;
+  /** Código de resgate da venda, para o dono recuperar o acesso do cliente. */
+  rescueCode: string | null;
 };
 
 export type CaixaExtraReport = {
@@ -192,13 +196,23 @@ export function summarizeCaixaExtraSalesReport(input: CaixaExtraReportInput): Ca
 
   const passById = new Map(input.passes.map((pass) => [pass.id, pass]));
 
-  type Sale = { timeMs: number; amountCents: number; planName: string | null };
+  type Sale = {
+    timeMs: number;
+    amountCents: number;
+    planName: string | null;
+    rescueCode: string | null;
+  };
   const sales: Sale[] = [];
   for (const charge of input.charges) {
     const pass = passById.get(charge.passId);
     const timeMs = parsePaidAt(charge.paidAt) ?? parsePaidAt(pass?.paidAt);
     if (timeMs === null) continue;
-    sales.push({ timeMs, amountCents: charge.amountCents, planName: pass?.planName ?? null });
+    sales.push({
+      timeMs,
+      amountCents: charge.amountCents,
+      planName: pass?.planName ?? null,
+      rescueCode: pass?.rescueCode ?? null,
+    });
   }
 
   const inWindow = (sale: Sale, fromMs: number) => sale.timeMs >= fromMs && sale.timeMs <= now.getTime();
@@ -256,6 +270,7 @@ export function summarizeCaixaExtraSalesReport(input: CaixaExtraReportInput): Ca
       paidAt: new Date(sale.timeMs).toISOString(),
       planName: sale.planName,
       amountCents: sale.amountCents,
+      rescueCode: sale.rescueCode,
     }));
 
   return {
