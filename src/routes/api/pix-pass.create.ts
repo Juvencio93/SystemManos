@@ -8,8 +8,11 @@ import {
   getPixClientIp,
   isReusablePendingPixPass,
   normalizePixMac,
+  pixCreateBranchRateLimitBucket,
   pixCreateRateLimitBucket,
   resolvePaidPassBandwidth,
+  PIX_PASS_CREATE_BRANCH_LIMIT,
+  PIX_PASS_CREATE_BRANCH_WINDOW_SECONDS,
   PIX_PASS_CREATE_LIMIT,
   PIX_PASS_CREATE_WINDOW_SECONDS,
   PIX_PASS_LEIGO_ERRORS,
@@ -48,7 +51,8 @@ function jsonOk(body: unknown, status = 200) {
  * da confirmação na API do PSP (polling/webhook, trava 2).
  *
  * Corpo: { branchId, planId, macAddress, deviceType? }.
- * Rate limit: 10/min por IP+MAC (§8.6). Erros sempre em linguagem leiga.
+ * Rate limit: 10/min por IP + 60/min por filial (Fase 3, item 14 — M1).
+ * Erros sempre em linguagem leiga.
  */
 export const Route = createFileRoute("/api/pix-pass/create")({
   server: {
@@ -78,11 +82,27 @@ export const Route = createFileRoute("/api/pix-pass/create")({
           const clientIp = getPixClientIp(request);
           const allowed = await consumePixRateLimit(
             admin,
-            pixCreateRateLimitBucket(clientIp, mac),
+            pixCreateRateLimitBucket(clientIp),
             PIX_PASS_CREATE_LIMIT,
             PIX_PASS_CREATE_WINDOW_SECONDS,
           );
           if (!allowed) {
+            return jsonError(PIX_PASS_LEIGO_ERRORS.tooManyAttempts, 429, {
+              "Retry-After": "60",
+            });
+          }
+
+          // Teto por filial (Fase 3, item 14 — M1): girar o MAC não abre
+          // balde novo, mas uma filial sob ataque distribuído (vários
+          // IPs) ainda precisa de teto próprio — cada create gera uma
+          // cobrança real no PSP + uma linha no banco.
+          const branchAllowed = await consumePixRateLimit(
+            admin,
+            pixCreateBranchRateLimitBucket(branchId),
+            PIX_PASS_CREATE_BRANCH_LIMIT,
+            PIX_PASS_CREATE_BRANCH_WINDOW_SECONDS,
+          );
+          if (!branchAllowed) {
             return jsonError(PIX_PASS_LEIGO_ERRORS.tooManyAttempts, 429, {
               "Retry-After": "60",
             });

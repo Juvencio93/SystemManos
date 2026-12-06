@@ -37,6 +37,14 @@
  *   status, amount, paidAt, payer {name, document, documentMasked,
  *   bank}, endToEndId }. Status em MAIÚSCULAS: PENDING, PAID, EXPIRED,
  *   FAILED, CANCELED, REFUNDED.
+ * - LIMITAÇÃO CONHECIDA (auditoria Fase 3, item 18 — B6): a resposta
+ *   do check NÃO traz metadata.txid — o txid do ManosTech (gravado em
+ *   metadata.txid na criação) não volta na consulta. A trava 2 fica
+ *   enfraquecida na LynxPix: a conferência é status + valor exato +
+ *   psp_payment_id guardado no passe (a consulta é feita na conta da
+ *   filial, então um pagamento de outra conta não aparece). Nada a
+ *   fazer no código sem mudança da API LynxPix — registrado aqui para
+ *   ninguém "corrigir" a ausência do txid achando que é bug.
  * - NÃO existe endpoint para listar chaves PIX da conta — chaves PIX
  *   são gerenciadas só pelo painel. A validação NÃO confere a chave
  *   Pix: o campo "Chave Pix" do formulário é só a referência da conta
@@ -142,6 +150,12 @@ async function fetchLynxPix({
   const payload = await response.json().catch(() => ({}));
 
   if (!response.ok) {
+    // Fase 3, item 18 (M8): o erro cru do PSP (status + corpo) fica no
+    // log do servidor; o cliente só recebe a mensagem leiga.
+    console.error(
+      `[pix-psp:lynxpix] ${endpoint} → HTTP ${response.status}`,
+      JSON.stringify(payload).slice(0, 500),
+    );
     const message =
       (payload as any)?.error?.message ||
       (payload as any)?.error ||
@@ -336,12 +350,14 @@ export class LynxPixPixPspAdapter implements PixPspAdapter {
       // A consulta não devolve chave PIX de destino nem txid garantido:
       // a prova é status + valor exato, com a cobrança identificada
       // pelo id guardado no passe (o motor só confere o txid quando a
-      // API o devolve).
+      // API o devolve). A hora do pagamento (paidAt) vai para o paid_at
+      // da baixa (Fase 3, item 16 — B11).
       return {
         status: mapLynxChargeStatus(charge?.status),
         amountCents: amount,
         txid: readChargeTxid(charge),
         pixKey: null,
+        paidAt: typeof charge?.paidAt === "string" ? charge.paidAt : null,
       };
     } catch {
       throw new Error(PIX_PSP_LEIGO_ERRORS.statusFailed);

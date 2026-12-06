@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   consumePixRateLimit,
   getPixClientIp,
+  pixGrantRateLimitBucket,
   PIX_PASS_CREATE_LIMIT,
   PIX_PASS_CREATE_WINDOW_SECONDS,
   PIX_PASS_LEIGO_ERRORS,
@@ -63,7 +64,7 @@ export const Route = createFileRoute("/api/pix-pass/grant-paid")({
           const clientIp = getPixClientIp(request);
           const allowed = await consumePixRateLimit(
             admin,
-            `pix_pass_grant_paid:${clientIp}:${parsed.data.macAddress}`,
+            pixGrantRateLimitBucket("paid", clientIp),
             PIX_PASS_CREATE_LIMIT,
             PIX_PASS_CREATE_WINDOW_SECONDS,
           );

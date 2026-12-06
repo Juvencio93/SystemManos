@@ -16,6 +16,7 @@ import {
   savePixConfigSchema,
   upsertPixConfigMode,
 } from "./caixa-extra.functions";
+import { assertPlanAmountForBranch } from "./pix-pass.server";
 
 const COMPANY_ID = "00000000-0000-4000-8000-000000000001";
 const BRANCH_ID = "00000000-0000-4000-8000-000000000002";
@@ -179,6 +180,37 @@ describe("insertPaidPlan sem Recebimento Pix configurado", () => {
     expect(plan["name"]).toBe("1 hora");
     expect(db.wifi_paid_plans).toHaveLength(1);
     expect(db.branch_pix_configs).toHaveLength(0);
+  });
+});
+
+describe("assertPlanAmountForBranch com LynxPix ativa (Fase 3 — M11)", () => {
+  beforeEach(() => {
+    db.branch_pix_configs.push({
+      id: "fake-1",
+      company_id: COMPANY_ID,
+      branch_id: BRANCH_ID,
+      psp_provider: "lynxpix",
+      status: "active",
+    });
+  });
+
+  it("plano de R$ 1,00 é recusado na hora de salvar, não só no QR", async () => {
+    await expect(
+      assertPlanAmountForBranch(fakeAdmin, BRANCH_ID, 100),
+    ).rejects.toThrow("2,00");
+  });
+
+  it("plano de R$ 2,00 (o mínimo) passa", async () => {
+    await expect(
+      assertPlanAmountForBranch(fakeAdmin, BRANCH_ID, 200),
+    ).resolves.toBeUndefined();
+  });
+
+  it("sem config de recebimento, nada a validar", async () => {
+    db.branch_pix_configs.length = 0;
+    await expect(
+      assertPlanAmountForBranch(fakeAdmin, BRANCH_ID, 100),
+    ).resolves.toBeUndefined();
   });
 });
 

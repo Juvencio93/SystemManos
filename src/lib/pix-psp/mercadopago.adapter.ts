@@ -68,6 +68,12 @@ async function fetchMercadoPago({
   const payload = await response.json().catch(() => ({}));
 
   if (!response.ok) {
+    // Fase 3, item 18 (M8): o erro cru do PSP (status + corpo) fica no
+    // log do servidor; o cliente só recebe a mensagem leiga.
+    console.error(
+      `[pix-psp:mercadopago] ${endpoint} → HTTP ${response.status}`,
+      JSON.stringify(payload).slice(0, 500),
+    );
     // Mensagem crua da API fica só no erro interno (log do servidor).
     // Quem chama converte para mensagem leiga antes de responder.
     const message = payload?.message || `Mercado Pago retornou erro ${response.status}.`;

@@ -4,6 +4,7 @@ import { z } from "zod";
 import {
   consumePixRateLimit,
   getPixClientIp,
+  pixGrantRateLimitBucket,
   PIX_PASS_CREATE_LIMIT,
   PIX_PASS_CREATE_WINDOW_SECONDS,
   PIX_PASS_LEIGO_ERRORS,
@@ -33,8 +34,8 @@ function jsonOk(body: unknown) {
 /**
  * POST /api/pix-pass/grant-grace — ativa a cortesia (ARQUITETURA.md §3.2
  * e §5.1). Só no clique de "Copiar código PIX": cria o grant `pix_grace`
- * (Session-Timeout 300 s, ou 120 s em backoff; Idle-Timeout 60 s;
- * 256k/256k) e devolve as credenciais de login do hotspot.
+ * (Session-Timeout 180 s, ou 120 s em backoff; Idle-Timeout 60 s;
+ * 2M/2M down/up) e devolve as credenciais de login do hotspot.
  *
  * Corpo: { txid, macAddress, handoff? } — o handoff (cookie do portal
  * cativo) é obrigatório: dele vêm o device da RB e o link-login-only.
@@ -66,7 +67,7 @@ export const Route = createFileRoute("/api/pix-pass/grant-grace")({
           const clientIp = getPixClientIp(request);
           const allowed = await consumePixRateLimit(
             admin,
-            `pix_pass_grant_grace:${clientIp}:${parsed.data.macAddress}`,
+            pixGrantRateLimitBucket("grace", clientIp),
             PIX_PASS_CREATE_LIMIT,
             PIX_PASS_CREATE_WINDOW_SECONDS,
           );

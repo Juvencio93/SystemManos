@@ -84,6 +84,13 @@ async function fetchAsaasProduction({
   const payload = await response.json().catch(() => ({}));
 
   if (!response.ok) {
+    // Fase 3, item 18 (M8): 401 (chave revogada) vs 429 vs 500 eram
+    // indistinguíveis no log — o erro cru do PSP (status + corpo) fica
+    // no log do servidor; o cliente só recebe a mensagem leiga.
+    console.error(
+      `[pix-psp:asaas] ${endpoint} → HTTP ${response.status}`,
+      JSON.stringify(payload).slice(0, 500),
+    );
     // Mensagem crua da API fica só no erro interno (log do servidor).
     // Quem chama converte para mensagem leiga antes de responder.
     const message =
@@ -104,8 +111,11 @@ function mapAsaasPaymentStatus(status: unknown): PixPaymentStatus {
     case "OVERDUE":
       return "expired";
     case "REFUNDED":
-    case "DELETED":
       return "refunded";
+    case "DELETED":
+      // Fase 3, item 18 (B5): cobrança apagada sem pagamento é expiração,
+      // não estorno — antes caía em "refunded" e distorcia o relatório.
+      return "expired";
     default:
       return "pending";
   }

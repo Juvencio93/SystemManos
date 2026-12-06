@@ -1,5 +1,17 @@
+import { timingSafeEqual } from "node:crypto";
+
 import { createFileRoute } from "@tanstack/react-router";
-import { settlePendingPixPasses } from "@/lib/pix-pass.server";
+import { purgeExpiredPixData, settlePendingPixPasses } from "@/lib/pix-pass.server";
+
+/** Comparação em tempo constante (Fase 3, item 18 — B4): `!==` vaza o
+ * tamanho do segredo pelo tempo da comparação. */
+function authorizationMatches(authorization: string | null, secret: string): boolean {
+  const expected = `Bearer ${secret}`;
+  const received = Buffer.from(authorization ?? "");
+  const expectedBuf = Buffer.from(expected);
+  if (received.length !== expectedBuf.length) return false;
+  return timingSafeEqual(received, expectedBuf);
+}
 
 /**
  * Confirmação automática do Caixa Extra (PR #267) — gatilho manual.
@@ -27,7 +39,7 @@ import { settlePendingPixPasses } from "@/lib/pix-pass.server";
  * entrada no vercel.json apontando para esta rota.
  *
  * A passada é idempotente e segura para rodar junto com o polling: a
- * verificação usa o claim de 8 s e a baixa (`settle_pix_pass`) é
+ * verificação usa o claim de 30 s e a baixa (`settle_pix_pass`) é
  * idempotente. Falha de um passe não trava os outros.
  */
 export const Route = createFileRoute("/api/public/pix-pass-settle-pending")({
@@ -48,7 +60,7 @@ export const Route = createFileRoute("/api/public/pix-pass-settle-pending")({
           );
         }
 
-        if (authorization !== `Bearer ${cronSecret}`) {
+        if (!authorizationMatches(authorization, cronSecret)) {
           return new Response(JSON.stringify({ error: "Unauthorized" }), {
             status: 401,
             headers: { "Content-Type": "application/json" },
@@ -60,8 +72,10 @@ export const Route = createFileRoute("/api/public/pix-pass-settle-pending")({
             "@/integrations/supabase/client.server"
           );
           const summary = await settlePendingPixPasses(supabaseAdmin as any);
-          console.log("[pix-pass-settle-pending] summary:", summary);
-          return new Response(JSON.stringify({ success: true, ...summary }), {
+          // Expurgo (Fase 3, item 18 — B2): roda na mesma passada do job.
+          const purged = await purgeExpiredPixData(supabaseAdmin as any);
+          console.log("[pix-pass-settle-pending] summary:", { ...summary, ...purged });
+          return new Response(JSON.stringify({ success: true, ...summary, ...purged }), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           });

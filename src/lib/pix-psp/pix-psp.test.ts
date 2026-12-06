@@ -136,6 +136,27 @@ describe("Asaas validateCredentials", () => {
     expect(calls.some((call) => call.url.includes("sandbox"))).toBe(false);
   });
 
+  it("Fase 3, item 18 (M8): o 401 cru fica no log do servidor, não no cliente", async () => {
+    mockFetch(() => ({
+      ok: false,
+      status: 401,
+      body: { errors: [{ description: "invalid access token" }] },
+    }));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const adapter = new AsaasPixPspAdapter();
+    const result = await adapter.validateCredentials({
+      accessToken: "token-invalido",
+    });
+    expect(result.ok).toBe(false);
+    // O log registra status + corpo cru para o suporte distinguir
+    // 401 (chave revogada) de 429/500 — o cliente só vê o leigo.
+    expect(errorSpy).toHaveBeenCalled();
+    const logged = errorSpy.mock.calls.flat().map(String).join(" ");
+    expect(logged).toContain("401");
+    expect(logged).toContain("invalid access token");
+    errorSpy.mockRestore();
+  });
+
   it("rejeita chave de testes: a produção responde 401 e o sandbox nunca é chamado", async () => {
     const { calls } = mockFetch((url) => {
       // Uma chave de testes só vale no sandbox; na produção ela é rejeitada.
@@ -168,7 +189,7 @@ describe("Asaas validateCredentials", () => {
 });
 
 describe("Asaas getPaymentStatus", () => {
-  it("mapeia RECEIVED/CONFIRMED→paid, OVERDUE→expired, DELETED→refunded", async () => {
+  it("mapeia RECEIVED/CONFIRMED→paid, OVERDUE/DELETED→expired", async () => {
     mockFetch((url) => {
       const statusById: Record<string, string> = {
         pay_received: "RECEIVED",
@@ -197,7 +218,7 @@ describe("Asaas getPaymentStatus", () => {
     ).resolves.toBe("expired");
     await expect(
       adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "pay_deleted" }),
-    ).resolves.toBe("refunded");
+    ).resolves.toBe("expired");
     await expect(
       adapter.getPaymentStatus({ accessToken: token, pspPaymentId: "pay_pending" }),
     ).resolves.toBe("pending");
@@ -899,6 +920,7 @@ describe("LynxPix getPaymentStatus / verifyPayment (trava 2)", () => {
       amountCents: 1990,
       txid: null,
       pixKey: null,
+      paidAt: "2026-12-05T12:01:00.000Z",
     });
   });
 

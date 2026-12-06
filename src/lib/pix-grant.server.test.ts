@@ -153,8 +153,12 @@ class FakeQuery {
     }
     if (this.upserted) {
       const rows = (this.store[this.table] ??= []);
-      const key = this.upserted.onConflict;
-      const index = rows.findIndex((row) => row[key] === this.upserted!.row[key]);
+      // onConflict pode ser composto ("branch_id,ip_address") — casa
+      // todas as colunas (Fase 3, item 15 — M3).
+      const keys = this.upserted.onConflict.split(",").map((key) => key.trim());
+      const index = rows.findIndex((row) =>
+        keys.every((key) => row[key] === this.upserted!.row[key]),
+      );
       if (index >= 0) rows[index] = { ...rows[index], ...this.upserted.row };
       else rows.push({ ...this.upserted.row });
       return { data: this.upserted.row, error: null };
@@ -818,7 +822,7 @@ describe("redeemPixPass (trava 3)", () => {
     expect(admin._store.wifi_paid_passes[0].mac_address).toBe(NEW_MAC);
   });
 
-  it("30 falhas na filial em 10 min → bloqueio de 15 min", async () => {
+  it("30 falhas de um IP em 10 min → bloqueio de 15 min daquele IP", async () => {
     const admin = makeFakeAdmin({
       passes: [paidPassWithCode()],
       handoffs: [handoffRow({ mac_address: NEW_MAC })],
@@ -846,6 +850,45 @@ describe("redeemPixPass (trava 3)", () => {
     });
     expect(blocked.outcome).toBe("denied");
     if (blocked.outcome === "denied") expect(blocked.reason).toBe("branch_blocked");
+  });
+
+  it("Fase 3 (M3): o bloqueio é por IP — outro IP resgata normal na mesma filial", async () => {
+    const admin = makeFakeAdmin({
+      passes: [paidPassWithCode()],
+      handoffs: [handoffRow({ mac_address: NEW_MAC })],
+    });
+    // 31 falhas do IP-A (MACs girando para não cair no limite por MAC).
+    for (let i = 0; i < 31; i += 1) {
+      await redeemPixPass(admin, {
+        branchId: BRANCH_ID,
+        code: "AAAA2222",
+        macAddress: `AA:BB:CC:DD:EE:${String(i).padStart(2, "0")}`,
+        handoffId: "handoff-1",
+        clientIp: "203.0.113.1",
+      });
+    }
+    const blocks = admin._store.wifi_pix_redeem_blocks;
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0].ip_address).toBe("203.0.113.1");
+    // O IP-A segue bloqueado até com o código certo…
+    const blocked = await redeemPixPass(admin, {
+      branchId: BRANCH_ID,
+      code: "K7M9P2X4",
+      macAddress: NEW_MAC,
+      handoffId: "handoff-1",
+      clientIp: "203.0.113.1",
+    });
+    expect(blocked.outcome).toBe("denied");
+    if (blocked.outcome === "denied") expect(blocked.reason).toBe("branch_blocked");
+    // …mas outro IP na mesma filial resgata normal.
+    const otherIp = await redeemPixPass(admin, {
+      branchId: BRANCH_ID,
+      code: "K7M9P2X4",
+      macAddress: NEW_MAC,
+      handoffId: "handoff-1",
+      clientIp: "198.51.100.2",
+    });
+    expect(otherIp.outcome).toBe("redeemed");
   });
 
   it("6ª tentativa no mesmo MAC em 10 min → negada por rate-limit", async () => {

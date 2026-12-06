@@ -446,6 +446,52 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
             )}
           </CardContent>
         </Card>
+
+        <Card className="glass-panel border-rose-400/20">
+          <CardHeader>
+            <CardTitle className="text-base">Estornos</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {report.recentRefunds.length === 0 ? (
+              <p className="py-4 text-center text-sm text-muted-foreground">
+                Nenhum estorno nos últimos 30 dias.
+              </p>
+            ) : (
+              <>
+                <p className="text-sm text-muted-foreground">
+                  {report.refunds30d} {report.refunds30d === 1 ? "estorno" : "estornos"} nos
+                  últimos 30 dias · {formatBRL(report.refunds30dCents)} devolvido
+                  {report.refunds30d === 1 ? "" : "s"}. O acesso do cliente é revogado no
+                  estorno.
+                </p>
+                <ul className="mt-2 divide-y divide-white/5">
+                  {report.recentRefunds.map((refund) => (
+                    <li
+                      key={`${refund.refundedAt}-${refund.passId ?? ""}`}
+                      className="flex items-center justify-between gap-2 py-2 text-sm"
+                    >
+                      <span>
+                        <span className="font-medium">{refund.planName ?? "Plano"}</span>{" "}
+                        <span className="text-muted-foreground">
+                          ·{" "}
+                          {new Date(refund.refundedAt).toLocaleString("pt-BR", {
+                            day: "2-digit",
+                            month: "2-digit",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                        </span>
+                      </span>
+                      <span className="font-display font-bold text-rose-300">
+                        −{formatBRL(refund.amountCents)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       <Card className="glass-panel border-emerald-400/20">
