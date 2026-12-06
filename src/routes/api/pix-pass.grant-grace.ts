@@ -33,7 +33,7 @@ function jsonOk(body: unknown) {
 /**
  * POST /api/pix-pass/grant-grace — ativa a cortesia (ARQUITETURA.md §3.2
  * e §5.1). Só no clique de "Copiar código PIX": cria o grant `pix_grace`
- * (Session-Timeout 300 s, ou 120 s em backoff; Idle-Timeout 15 s;
+ * (Session-Timeout 300 s, ou 120 s em backoff; Idle-Timeout 60 s;
  * 256k/256k) e devolve as credenciais de login do hotspot.
  *
  * Corpo: { txid, macAddress, handoff? } — o handoff (cookie do portal

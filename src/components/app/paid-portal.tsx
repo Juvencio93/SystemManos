@@ -86,7 +86,21 @@ type PaidSuccess = {
   rescueCode: string | null;
 };
 
-type ApiResult = { ok: boolean; data: any; error: string | null };
+/** Resposta de GET /api/pix-pass/status (PublicPixPassStatus). */
+type PixStatusData = {
+  status: string;
+  planName: string | null;
+  expiresAt: string | null;
+  passSecondsLeft: number;
+  rescueCode: string | null;
+  qrSecondsLeft: number;
+  pixPayload: string | null;
+  pixQrImage: string | null;
+  amountCents: number | null;
+  qrExpiresAt: string | null;
+};
+
+type ApiResult = { ok: boolean; data: any; error: string | null; networkError?: boolean };
 
 async function postJson(url: string, body: unknown): Promise<ApiResult> {
   try {
@@ -126,7 +140,9 @@ async function getJson(url: string): Promise<ApiResult> {
     }
     return { ok: true, data, error: null };
   } catch {
-    return { ok: false, data: null, error: "Sistema indisponível no momento. Tente de novo em instantes." };
+    // Fase 2 (auditoria A9): o fetch em si falhou (sem internet) — não é
+    // erro do servidor. O polling distingue para avisar a queda.
+    return { ok: false, data: null, error: "Sistema indisponível no momento. Tente de novo em instantes.", networkError: true };
   }
 }
 
@@ -186,6 +202,10 @@ function qrImageSrc(pixQrImage: string | null): string | null {
 }
 
 const QR_SESSION_KEY = (txid: string) => `manos:pix:qr:${txid}`;
+// Fase 2 (auditoria M15): a cortesia concedida (instante + duração) para
+// reconstruir o contador no retorno do login da RB — o estado React morre
+// na navegação, e sem ele o cliente não vê quanto tempo resta para pagar.
+const GRACE_SESSION_KEY = (txid: string) => `manos:pix:grace:${txid}`;
 
 export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug: string }) {
   const paid = portal.paid;
@@ -230,6 +250,13 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
   const [copiedPix, setCopiedPix] = useState(false);
   const [grace, setGrace] = useState<{ active: boolean; sessionSeconds: number; grantedAtMs: number } | null>(null);
   const [grantingGrace, setGrantingGrace] = useState(false);
+  // Fase 2 (auditoria A7): a cortesia foi negada (limite, breaker,
+  // handoff) — a tela do QR não pode afirmar que está liberada.
+  const [graceDenied, setGraceDenied] = useState(false);
+  // Fase 2 (auditoria A9): falhas de rede seguidas no polling — a
+  // cortesia pode ter caído no meio do pagamento sem nenhum aviso.
+  const [offlinePolls, setOfflinePolls] = useState(0);
+  const [showingQr, setShowingQr] = useState(false);
   const [waitingTxid, setWaitingTxid] = useState<string | null>(() => readUrlParam("pix"));
   const [waitingQrSecondsLeft, setWaitingQrSecondsLeft] = useState<number | null>(null);
   const [success, setSuccess] = useState<PaidSuccess | null>(null);
@@ -254,6 +281,11 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
   useEffect(() => {
     if (!grace || graceSecondsLeft > 0) return;
     setGrace(null);
+    try {
+      window.sessionStorage.removeItem(GRACE_SESSION_KEY(waitingTxid ?? qr?.txid ?? ""));
+    } catch {
+      // Sem armazenamento: nada para limpar.
+    }
   }, [grace, graceSecondsLeft]);
 
   const successSecondsLeft = useMemo(() => {
@@ -285,6 +317,26 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     } catch {
       // Sem QR salvo: segue no aguardo sem a imagem.
     }
+    // Fase 2 (auditoria M15): reconstrói o contador da cortesia a partir
+    // do instante concedido (persistido junto com o QR) — sem isso o
+    // cliente nunca via quanto tempo restava para pagar.
+    try {
+      const rawGrace = window.sessionStorage.getItem(GRACE_SESSION_KEY(txid));
+      if (rawGrace) {
+        const saved = JSON.parse(rawGrace) as { grantedAtMs: number; sessionSeconds: number };
+        if (
+          Number.isFinite(saved.grantedAtMs) &&
+          Number.isFinite(saved.sessionSeconds) &&
+          saved.grantedAtMs + saved.sessionSeconds * 1000 > Date.now()
+        ) {
+          setGrace({ active: true, sessionSeconds: saved.sessionSeconds, grantedAtMs: saved.grantedAtMs });
+        } else {
+          window.sessionStorage.removeItem(GRACE_SESSION_KEY(txid));
+        }
+      }
+    } catch {
+      // Sem cortesia salva: segue sem o contador.
+    }
     void refreshStatus(txid, false, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
@@ -304,17 +356,16 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
         `/api/pix-pass/status?txid=${encodeURIComponent(txid)}${force ? "&force=1" : ""}${handoffId ? `&handoff=${encodeURIComponent(handoffId)}` : ""}`,
       );
       if (!res.ok) {
+        // Fase 2 (auditoria A9): falha de rede no polling (a internet
+        // caiu — p. ex. a cortesia morreu no idle-timeout no meio do
+        // pagamento). Conta as seguidas; 2+ mostram o aviso na tela. Um
+        // erro HTTP do servidor não é queda de internet: não conta.
+        if (res.networkError) setOfflinePolls((count) => count + 1);
         if (res.error && !silent) toast.error(res.error);
         return false;
       }
-      const data = res.data as {
-        status: string;
-        planName: string | null;
-        expiresAt: string | null;
-        passSecondsLeft: number;
-        rescueCode: string | null;
-        qrSecondsLeft: number;
-      };
+      setOfflinePolls(0);
+      const data = res.data as PixStatusData;
       if (data.status === "paid") {
         setSuccess({
           txid,
@@ -476,18 +527,36 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       });
       if (!res.ok) {
         // Sem cortesia, o QR continua valendo: paga por 4G ou outro celular.
+        // Fase 2 (auditoria M13/A7): o motivo específico da negação (limite
+        // por aparelho, breaker da filial) já existe no servidor — o toast
+        // do "Gerar" ignorava e mandava tentar de novo em loop.
+        setGraceDenied(true);
         toast.error(
-          source === "generate"
-            ? "O código PIX está pronto, mas a internet de 3 minutos não liberou agora — toque em “Copiar código PIX” para tentar de novo."
-            : res.error ?? "A cortesia não foi liberada agora — você ainda pode pagar com outro celular ou pelo 4G.",
+          res.error ??
+            (source === "generate"
+              ? "O código PIX está pronto, mas a internet de 3 minutos não liberou agora — toque em “Copiar código PIX” para tentar de novo."
+              : "A cortesia não foi liberada agora — você ainda pode pagar com outro celular ou pelo 4G."),
         );
         return false;
       }
+      const grantedAtMs = Date.now();
+      setGraceDenied(false);
       setGrace({
         active: true,
         sessionSeconds: res.data.sessionSeconds ?? 180,
-        grantedAtMs: Date.now(),
+        grantedAtMs,
       });
+      // Fase 2 (auditoria M15): persiste a cortesia junto com o QR — o
+      // estado React morre na navegação ao login da RB e o contador
+      // precisa renascer no retorno (?pix=txid).
+      try {
+        window.sessionStorage.setItem(
+          GRACE_SESSION_KEY(txid),
+          JSON.stringify({ grantedAtMs, sessionSeconds: res.data.sessionSeconds ?? 180 }),
+        );
+      } catch {
+        // Sem armazenamento: o contador não renasce no retorno.
+      }
       const loginUrl = buildRouterLoginUrl(res.data.loginUrl, {
         username: res.data.username,
         password: res.data.password,
@@ -516,6 +585,9 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
         planId: plan.id,
         macAddress: mac,
         deviceType: detectDevice(navigator.userAgent),
+        // Fase 2 (auditoria A8): o handoff vai junto para o servidor
+        // validar a sessão antes de gerar a cobrança.
+        ...(handoffId ? { handoff: handoffId } : {}),
       });
       if (!res.ok) {
         toast.error(res.error ?? "Não consegui gerar o PIX agora — tente de novo.");
@@ -539,6 +611,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       setQr(nextQr);
       setCopiedPix(false);
       setGrace(null);
+      setGraceDenied(false);
       setView("qr");
       try {
         window.sessionStorage.setItem(QR_SESSION_KEY(nextQr.txid), JSON.stringify(nextQr));
@@ -577,6 +650,74 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       await refreshStatus(txid, true);
     } finally {
       setVerifying(false);
+    }
+  }
+
+  /**
+   * Fase 2 (auditoria M14) — "Mostrar meu QR novamente": a tela de
+   * aguardo sem QR rebusca o payload pelo txid no servidor. O servidor
+   * só devolve o QR com o handoff válido do aparelho (o mesmo vínculo do
+   * código de resgate) — sem handoff fresco, a saída é reconectar.
+   */
+  async function showQrAgain() {
+    const txid = waitingTxid;
+    if (!txid || showingQr) return;
+    setShowingQr(true);
+    try {
+      const res = await getJson(
+        `/api/pix-pass/status?txid=${encodeURIComponent(txid)}&force=1${handoffId ? `&handoff=${encodeURIComponent(handoffId)}` : ""}`,
+      );
+      if (!res.ok) {
+        toast.error(res.error ?? "Sistema indisponível no momento. Tente de novo em instantes.");
+        return;
+      }
+      const data = res.data as PixStatusData;
+      if (data.status === "paid") {
+        setSuccess({
+          txid,
+          planName: data.planName,
+          expiresAt: data.expiresAt,
+          passSecondsLeft: data.passSecondsLeft,
+          rescueCode: data.rescueCode,
+        });
+        setView("success");
+        setChainIn(SUCCESS_CHAIN_COUNTDOWN_SECONDS);
+        return;
+      }
+      if (data.status === "expired" || data.status === "refunded") {
+        toast.error(
+          data.status === "expired"
+            ? "Este código expirou — gere um novo."
+            : "Este pagamento foi estornado. Gere um novo código se quiser comprar de novo.",
+        );
+        setQr(null);
+        setGrace(null);
+        setGraceDenied(false);
+        setWaitingQrSecondsLeft(null);
+        setView("plans");
+        return;
+      }
+      if (!data.pixPayload) {
+        toast.error("Sua sessão do portal expirou — desligue e ligue o Wi-Fi e abra o portal de novo.");
+        return;
+      }
+      const restored: QrState = {
+        txid,
+        pixPayload: data.pixPayload,
+        pixQrImage: data.pixQrImage ?? null,
+        qrExpiresAt: data.qrExpiresAt ?? new Date().toISOString(),
+        planName: data.planName ?? "",
+        amountCents: data.amountCents ?? 0,
+      };
+      setQr(restored);
+      setView("qr");
+      try {
+        window.sessionStorage.setItem(QR_SESSION_KEY(txid), JSON.stringify(restored));
+      } catch {
+        // Sem armazenamento: o QR não é restaurado no retorno da cortesia.
+      }
+    } finally {
+      setShowingQr(false);
     }
   }
 
@@ -845,14 +986,25 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                       </span>
                     )}
                   </Button>
+                  {/* Fase 2 (auditoria A7): o texto da cortesia é condicional
+                      ao estado real — afirmar "já está liberada" com a
+                      cortesia negada fez o cliente tentar o banco sem
+                      internet. */}
                   <p className="text-xs leading-relaxed text-[color:var(--portal-muted)]">
-                    A internet de 3 minutos já está liberada para você pagar no app do banco —
-                    depois o QR continua valendo até expirar.
+                    {grace?.active
+                      ? "A internet de 3 minutos já está liberada para você pagar no app do banco — depois o QR continua valendo até expirar."
+                      : graceDenied
+                        ? "Sem internet liberada — pague pelo 4G ou com outro celular. O código PIX continua valendo."
+                        : "Copie o código PIX e pague no app do banco."}
                   </p>
                   <div className="space-y-1 text-left text-xs leading-relaxed text-[color:var(--portal-muted)]">
                     <p>
                       <span className="font-semibold text-[color:var(--portal-text)]">1.</span>{" "}
-                      Você já está com internet liberada — pague no app do banco com o código copiado.
+                      {grace?.active
+                        ? "Você já está com internet liberada — pague no app do banco com o código copiado."
+                        : graceDenied
+                          ? "Sem internet liberada — pague pelo 4G ou com outro celular."
+                          : "Copie o código PIX e pague no app do banco."}
                     </p>
                     <p>
                       <span className="font-semibold text-[color:var(--portal-text)]">2.</span>{" "}
@@ -874,6 +1026,15 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                 </div>
 
                 <div className="space-y-2 border-t border-[color:var(--portal-border)] pt-4">
+                  {/* Fase 2 (auditoria A9): o polling falhou 2x seguidas por
+                      falta de rede — a cortesia pode ter caído no meio do
+                      pagamento e o cliente fica olhando o spinner sem saber. */}
+                  {offlinePolls >= 2 && (
+                    <div className="rounded-xl border border-amber-400/40 bg-amber-400/10 p-3.5 text-sm text-[color:var(--portal-text)]">
+                      Parece que a internet caiu — reconecte ao Wi-Fi. Se você já pagou, seu
+                      tempo aparece sozinho aqui quando voltar.
+                    </div>
+                  )}
                   <p className="flex items-center justify-center gap-2 text-sm text-[color:var(--portal-muted)]">
                     <Loader2 className="size-4 animate-spin" />
                     Aguardando o pagamento...
@@ -891,8 +1052,14 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                   <button
                     type="button"
                     onClick={() => {
+                      try {
+                        if (qr) window.sessionStorage.removeItem(GRACE_SESSION_KEY(qr.txid));
+                      } catch {
+                        // Sem armazenamento: nada para limpar.
+                      }
                       setQr(null);
                       setGrace(null);
+                      setGraceDenied(false);
                       setView("plans");
                     }}
                     className="text-xs font-medium text-[color:var(--portal-muted)] underline underline-offset-2"
@@ -909,12 +1076,17 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
               <CardContent className="space-y-5 p-6 text-center">
                 <div className="space-y-1">
                   <h2 className="font-display text-xl font-bold text-[color:var(--portal-text)]">
-                    Código copiado — pague no app do banco
+                    Pague no app do banco
                   </h2>
+                  {/* Fase 2 (auditoria M14): a tela sem QR afirmava que o
+                      código "já está na área de transferência" — no caminho
+                      do "Gerar" o cliente nunca copiou nada, e sem o QR
+                      restaurado ele ficava sem saída. */}
                   <p className="text-sm text-[color:var(--portal-muted)]">
-                    O código PIX já está na sua área de transferência. Cole no app do banco para
-                    pagar. Depois de pagar, volte aqui: liberamos sozinho em alguns segundos — se
-                    demorar, toque em &ldquo;Já paguei, verificar agora&rdquo;.
+                    O código não apareceu para você? Mostre o QR de novo abaixo — é o mesmo
+                    código, sem pagar de novo. Depois de pagar, volte aqui: liberamos sozinho
+                    em alguns segundos — se demorar, toque em &ldquo;Já paguei, verificar
+                    agora&rdquo;.
                     {waitingQrSecondsLeft !== null
                       ? waitingQrSecondsLeft > 0
                         ? ` — o código expira em ${formatSecondsLeft(waitingQrSecondsLeft)}`
@@ -923,10 +1095,26 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                     .
                   </p>
                 </div>
+                {offlinePolls >= 2 && (
+                  <div className="rounded-xl border border-amber-400/40 bg-amber-400/10 p-3.5 text-sm text-[color:var(--portal-text)]">
+                    Parece que a internet caiu — reconecte ao Wi-Fi. Se você já pagou, seu
+                    tempo aparece sozinho aqui quando voltar.
+                  </div>
+                )}
                 <p className="flex items-center justify-center gap-2 text-sm text-[color:var(--portal-muted)]">
                   <Loader2 className="size-4 animate-spin" />
                   Aguardando o pagamento...
                 </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-11 w-full gap-2 border-[color:var(--portal-border)] bg-transparent text-[color:var(--portal-text)]"
+                  disabled={showingQr}
+                  onClick={() => void showQrAgain()}
+                >
+                  <QrCode className="size-4" />
+                  {showingQr ? "Buscando o QR..." : "Mostrar meu QR novamente"}
+                </Button>
                 <Button
                   type="button"
                   variant="outline"
@@ -940,8 +1128,14 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                 <button
                   type="button"
                   onClick={() => {
+                    try {
+                      if (waitingTxid) window.sessionStorage.removeItem(GRACE_SESSION_KEY(waitingTxid));
+                    } catch {
+                      // Sem armazenamento: nada para limpar.
+                    }
                     setWaitingTxid(null);
                     setWaitingQrSecondsLeft(null);
+                    setGraceDenied(false);
                     setView("plans");
                   }}
                   className="text-xs font-medium text-[color:var(--portal-muted)] underline underline-offset-2"

@@ -9,7 +9,7 @@
  *   por MAC; circuit breaker por filial (padrão
  *   25/h) com backoff 5 → 2 min acima do limiar (padrão 5 não pagas em
  *   10 min). A cortesia é um grant `pix_grace` (Session-Timeout 180/120,
- *   Idle-Timeout 15, 2M/2M) — a decisão RADIUS está em
+ *   Idle-Timeout 60, 2M/2M) — a decisão RADIUS está em
  *   `pix-radius.server.ts`.
  * - Passe pago: `grant-paid` emite o grant `pix_paid` (TTL de credencial
  *   de 10 min, reemitido a cada login; a sessão é fatiada em 2 h).
@@ -62,7 +62,11 @@ export const PIX_GRANT_LEIGO_ERRORS = {
   graceUnavailableBranch:
     "Muitas cortesias nesta unidade no momento. Tente de novo em instantes — você ainda pode pagar com outro celular ou usando o 4G.",
   graceUnavailablePass: "Este código PIX não está mais disponível. Gere um novo código.",
-  noHandoff: "Abra o portal pela rede Wi-Fi para continuar.",
+  // Fase 2 (auditoria M20/A8): o handoff expirou (10 min) ou o portal não
+  // foi aberto pelo Wi-Fi — a saída é sempre a mesma: reconectar ao Wi-Fi
+  // para o portal cativo gerar um handoff fresco. A mensagem antiga
+  // ("Abra o portal pela rede Wi-Fi") mentia: o cliente JÁ estava nela.
+  noHandoff: "Sua sessão do portal expirou — desligue e ligue o Wi-Fi e abra o portal de novo.",
   redeemInvalidCode: "Código inválido. São 8 letras e números — confira e tente de novo.",
   redeemNotFound:
     "Não encontrei um acesso pago com este código nesta unidade. Confira o código e tente de novo.",
@@ -111,6 +115,26 @@ export function resolvePixHandoffMac(
   fallbackMac: string | null,
 ): string | null {
   return normalizePixMac(handoff?.mac_address ?? undefined) ?? fallbackMac;
+}
+
+/**
+ * Fase 2 (auditoria A8) — valida o handoff ANTES de gerar a cobrança no
+ * `create`: o cliente lento (> 10 min escolhendo o plano) gerava o QR
+ * normalmente e a cortesia falhava sempre depois. Sem handoff enviado,
+ * segue como antes (o fluxo sem portal cativo não tem handoff — os
+ * grants continuam exigindo um válido depois); com handoff expirado ou
+ * desconhecido, bloqueia a cobrança com a mensagem da sessão expirada.
+ */
+export async function validatePixCreateHandoff(
+  admin: any,
+  handoffId?: string | null,
+): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!handoffId) return { ok: true };
+  const handoff = await loadPixHandoff(admin, handoffId);
+  if (!handoff) {
+    return { ok: false, message: PIX_PASS_LEIGO_ERRORS.handoffExpired };
+  }
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------

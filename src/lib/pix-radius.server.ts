@@ -13,7 +13,7 @@
  *  1. Sem config de PIX ativa, ou modo GRÁTIS → fluxo atual (lead).
  *  2. Modo PAGO + grant de cortesia válido → 180 s (ou 120 s em backoff,
  *     decidido na emissão do grant e gravado no pending_checkin),
- *     Idle-Timeout 15 s, 2M/2M (trava 1).
+ *     Idle-Timeout 60 s, 2M/2M (trava 1).
  *  3. Modo PAGO + passe `paid` ativo → Session-Timeout =
  *     min(segundos restantes, 7200) — fatiado em no máximo 2 h (trava 4) —,
  *     Idle-Timeout da filial, banda do snapshot do passe.
@@ -31,11 +31,18 @@
 import { resolvePaidMode, type PaidMode, type PaidModeSchedule } from "./pix-paid-mode";
 import { isPixPspProvider, type PixPspProvider } from "./pix-psp";
 
-/** Cortesia: 3 min, 2M/2M, Idle-Timeout 15 s (trava 1, §3.2/§6.2). */
+/** Cortesia: 3 min, 2M/2M, Idle-Timeout 60 s (trava 1, §3.2/§6.2). */
 export const PIX_GRACE_SESSION_SECONDS = 180;
 /** Backoff (trava 5, §8.4): em pico de cortesias não pagas, 3 min → 2 min. */
 export const PIX_GRACE_BACKOFF_SESSION_SECONDS = 120;
-export const PIX_GRACE_IDLE_TIMEOUT_SECONDS = 15;
+/**
+ * Fase 2 (auditoria A9): 15 s sem tráfego derrubava a sessão de cortesia
+ * no meio do pagamento — no app do banco, 15 s parado (senha, Face ID,
+ * leitura) é rotina. 60 s cobre o pagamento sem afrouxar o teto da
+ * sessão (180 s) nem o anti-abuso: a cortesia continua curta e some
+ * sozinha no fim do tempo.
+ */
+export const PIX_GRACE_IDLE_TIMEOUT_SECONDS = 60;
 export const PIX_GRACE_DOWNLOAD_KBPS = 2048;
 export const PIX_GRACE_UPLOAD_KBPS = 2048;
 
@@ -109,7 +116,7 @@ export function decidePixRadiusReply(input: PixRadiusDecisionInput): PixRadiusRe
   // confirmou durante a cortesia, o passe está `paid` e a resposta é a
   // do passe (caso 3) — a troca de perfil acontece no logout → login
   // local da tela de sucesso (trava 1); sem ele, a cortesia morre em
-  // 3 min (idle 15 s) e a próxima autenticação já é a cheia.
+  // 3 min (idle 60 s) e a próxima autenticação já é a cheia.
   if (input.grantKind === "pix_grace") {
     if (pass.status === "paid" && pass.secondsLeft > 0) {
       return paidReply(input, pass);
