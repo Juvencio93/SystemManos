@@ -1,0 +1,1102 @@
+/**
+ * Caixa Extra v1 — portal pago (PR 3).
+ *
+ * Fluxo (§4 da spec): planos ativos → aviso LGPD → QR PIX (10 min) →
+ * "Copiar código PIX" (só o clique ativa a cortesia de 5 min, com login
+ * na RB para abrir a internet estrangulada) → polling a cada 4 s +
+ * "Já paguei, verificar agora" → sucesso (tempo restante + código de
+ * resgate) → logout → login local na RB (trava 1).
+ *
+ * Regras de navegação (Mixed Content): o portal é HTTPS e a RB é HTTP
+ * local — nenhuma chamada vai por fetch para a RB. Tudo é navegação
+ * top-level (`window.location.replace`) para o link-login-only /
+ * link-logout, com as credenciais no hash (o mesmo mecanismo do fluxo
+ * gratuito). O retorno cativo (handoff fresco + passe ativo) reconecta
+ * sozinho — é a renovação transparente da fatia de 2 h.
+ *
+ * O comprador nunca preenche o portal padrão e nunca vira lead.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CheckCircle2,
+  Clock3,
+  Copy,
+  KeyRound,
+  Loader2,
+  QrCode,
+  RefreshCw,
+  ShieldCheck,
+  Wifi,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  defaultPortalAppearance,
+  type PortalAppearance,
+} from "@/lib/campaign-appearance";
+import { portalTheme } from "@/lib/portal-theme";
+import { normalizeUrl } from "@/lib/url-utils";
+import {
+  buildRouterLoginUrl,
+  buildRouterLogoutUrl,
+  formatPaidPlanDuration,
+  formatPaidPlanPrice,
+  formatPaidPlanSpeed,
+  formatRescueCode,
+  formatSecondsLeft,
+} from "@/lib/pix-portal";
+import type { PaidPortalData, PaidPortalPlan } from "@/lib/portal.functions";
+
+const POLL_INTERVAL_MS = 4000;
+/** Troca automática para a velocidade cheia após o pagamento (trava 1). */
+const SUCCESS_CHAIN_COUNTDOWN_SECONDS = 8;
+
+const LGPD_NOTICE =
+  "Para liberar seu acesso, guardamos o identificador do aparelho (MAC), o IP, a hora e o código da compra. Esses dados servem só para executar o acesso que você contratou e para a guarda obrigatória do registro de conexão por 12 meses (Lei 12.965/2014 — Marco Civil da Internet). Nada vai para marketing e você não vira contato da empresa.";
+
+type PortalIdentity = {
+  companyName: string;
+  name: string;
+  location: string | null;
+  logoUrl: string | null;
+  redirectUrl: string | null;
+  appearance: PortalAppearance;
+  resellerBrandName: string | null;
+  paid: PaidPortalData;
+};
+
+type QrState = {
+  txid: string;
+  pixPayload: string;
+  pixQrImage: string | null;
+  qrExpiresAt: string;
+  planName: string;
+  amountCents: number;
+};
+
+type PaidSuccess = {
+  txid: string;
+  planName: string | null;
+  expiresAt: string | null;
+  passSecondsLeft: number;
+  rescueCode: string | null;
+};
+
+type ApiResult = { ok: boolean; data: any; error: string | null };
+
+async function postJson(url: string, body: unknown): Promise<ApiResult> {
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        data: null,
+        error:
+          (data as { error?: string })?.error ??
+          "Sistema indisponível no momento. Tente de novo em instantes.",
+      };
+    }
+    return { ok: true, data, error: null };
+  } catch {
+    return { ok: false, data: null, error: "Sistema indisponível no momento. Tente de novo em instantes." };
+  }
+}
+
+async function getJson(url: string): Promise<ApiResult> {
+  try {
+    const res = await fetch(url);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        ok: false,
+        data: null,
+        error:
+          (data as { error?: string })?.error ??
+          "Sistema indisponível no momento. Tente de novo em instantes.",
+      };
+    }
+    return { ok: true, data, error: null };
+  } catch {
+    return { ok: false, data: null, error: "Sistema indisponível no momento. Tente de novo em instantes." };
+  }
+}
+
+async function copyText(value: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    try {
+      const area = document.createElement("textarea");
+      area.value = value;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(area);
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function detectDevice(userAgent: string) {
+  const ua = userAgent.toLowerCase();
+  if (ua.includes("android")) return "android";
+  if (/iphone|ipad|ipod/.test(ua)) return "ios";
+  if (/mobi/.test(ua)) return "mobile";
+  return "desktop";
+}
+
+function readHandoffCookie(): string | null {
+  try {
+    const raw = document.cookie
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("manos_hotspot_handoff="))
+      ?.slice("manos_hotspot_handoff=".length);
+    return raw ? decodeURIComponent(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readUrlParam(name: string): string | null {
+  try {
+    return new URLSearchParams(window.location.search).get(name);
+  } catch {
+    return null;
+  }
+}
+
+function qrImageSrc(pixQrImage: string | null): string | null {
+  if (!pixQrImage) return null;
+  return pixQrImage.startsWith("data:") ? pixQrImage : `data:image/png;base64,${pixQrImage}`;
+}
+
+const QR_SESSION_KEY = (txid: string) => `manos:pix:qr:${txid}`;
+
+export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug: string }) {
+  const paid = portal.paid;
+  const theme = portalTheme(portal.appearance);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Dados do handoff cativo (loader, com retaguarda na URL/cookie).
+  const mac = useMemo(
+    () => paid.hotspot.mac ?? readUrlParam("mac") ?? readUrlParam("client_mac"),
+    [paid.hotspot.mac],
+  );
+  const loginOnlyUrl = useMemo(
+    () => paid.hotspot.loginOnlyUrl ?? readUrlParam("link-login-only"),
+    [paid.hotspot.loginOnlyUrl],
+  );
+  const handoffId = useMemo(
+    () => paid.hotspot.handoffId ?? readHandoffCookie(),
+    [paid.hotspot.handoffId],
+  );
+  const destination = useMemo(
+    () => normalizeUrl(portal.redirectUrl) ?? undefined,
+    [portal.redirectUrl],
+  );
+
+  const [view, setView] = useState<"plans" | "qr" | "waiting" | "success" | "redeem" | "alreadyPaid">(() => {
+    if (paid.salesPaused) return "plans";
+    if (paid.activePaidPass) return "alreadyPaid";
+    // Retorno do login de cortesia (?pix=txid): volta ao aguardo do pagamento.
+    try {
+      return new URLSearchParams(window.location.search).get("pix") ? "waiting" : "plans";
+    } catch {
+      return "plans";
+    }
+  });
+  const [selectedPlan, setSelectedPlan] = useState<PaidPortalPlan | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [qr, setQr] = useState<QrState | null>(null);
+  const [copiedPix, setCopiedPix] = useState(false);
+  const [grace, setGrace] = useState<{ active: boolean; sessionSeconds: number; grantedAtMs: number } | null>(null);
+  const [grantingGrace, setGrantingGrace] = useState(false);
+  const [waitingTxid, setWaitingTxid] = useState<string | null>(() => readUrlParam("pix"));
+  const [waitingQrSecondsLeft, setWaitingQrSecondsLeft] = useState<number | null>(null);
+  const [success, setSuccess] = useState<PaidSuccess | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [chainIn, setChainIn] = useState<number | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [redeemCode, setRedeemCode] = useState("");
+  const [redeeming, setRedeeming] = useState(false);
+  const autoLoginTried = useRef(false);
+
+  const qrSecondsLeft = useMemo(() => {
+    if (!qr) return 0;
+    return Math.max(0, Math.floor((Date.parse(qr.qrExpiresAt) - nowMs) / 1000));
+  }, [qr, nowMs]);
+
+  const graceSecondsLeft = useMemo(() => {
+    if (!grace) return 0;
+    return Math.max(0, grace.sessionSeconds - Math.floor((nowMs - grace.grantedAtMs) / 1000));
+  }, [grace, nowMs]);
+
+  // A cortesia expirou: o visitante volta ao portal pago ou, se pagou, à tela de sucesso.
+  useEffect(() => {
+    if (!grace || graceSecondsLeft > 0) return;
+    setGrace(null);
+  }, [grace, graceSecondsLeft]);
+
+  const successSecondsLeft = useMemo(() => {
+    if (!success?.expiresAt) return 0;
+    return Math.max(0, Math.floor((Date.parse(success.expiresAt) - nowMs) / 1000));
+  }, [success, nowMs]);
+
+  const alreadyPaidSecondsLeft = useMemo(() => {
+    if (!paid.activePaidPass?.expiresAt) return 0;
+    return Math.max(0, Math.floor((Date.parse(paid.activePaidPass.expiresAt) - nowMs) / 1000));
+  }, [paid.activePaidPass, nowMs]);
+
+  // Restaura o QR após o login de cortesia (?pix=txid): o payload fica na
+  // sessionStorage; sem ele, a tela de aguardo mostra o estado sem o QR
+  // (o código já está na área de transferência).
+  useEffect(() => {
+    if (view !== "waiting") return;
+    const txid = waitingTxid;
+    if (!txid) {
+      setView("plans");
+      return;
+    }
+    try {
+      const raw = window.sessionStorage.getItem(QR_SESSION_KEY(txid));
+      if (raw) {
+        const saved = JSON.parse(raw) as QrState;
+        if (saved.txid === txid) setQr(saved);
+      }
+    } catch {
+      // Sem QR salvo: segue no aguardo sem a imagem.
+    }
+    void refreshStatus(txid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
+  const refreshStatus = useCallback(
+    async (txid: string, force = false): Promise<boolean> => {
+      const res = await getJson(
+        `/api/pix-pass/status?txid=${encodeURIComponent(txid)}${force ? "&force=1" : ""}`,
+      );
+      if (!res.ok) {
+        if (res.error) toast.error(res.error);
+        return false;
+      }
+      const data = res.data as {
+        status: string;
+        planName: string | null;
+        expiresAt: string | null;
+        passSecondsLeft: number;
+        rescueCode: string | null;
+        qrSecondsLeft: number;
+      };
+      if (data.status === "paid") {
+        setSuccess({
+          txid,
+          planName: data.planName,
+          expiresAt: data.expiresAt,
+          passSecondsLeft: data.passSecondsLeft,
+          rescueCode: data.rescueCode,
+        });
+        setView("success");
+        setChainIn(SUCCESS_CHAIN_COUNTDOWN_SECONDS);
+        return true;
+      }
+      if (data.status === "expired" || data.status === "refunded") {
+        toast.error(
+          data.status === "expired"
+            ? "Este código expirou — gere um novo."
+            : "Este pagamento foi estornado. Gere um novo código se quiser comprar de novo.",
+        );
+        setQr(null);
+        setGrace(null);
+        setWaitingQrSecondsLeft(null);
+        setView("plans");
+        return false;
+      }
+      setWaitingQrSecondsLeft(data.qrSecondsLeft ?? null);
+      return false;
+    },
+    [],
+  );
+
+  const pollTxid = qr?.txid ?? (view === "waiting" ? waitingTxid : null);
+
+  // Polling de status a cada 4 s enquanto o QR está aberto (§5.1).
+  useEffect(() => {
+    if ((view !== "qr" && view !== "waiting") || !pollTxid) return;
+    const timer = window.setInterval(() => {
+      void refreshStatus(pollTxid);
+    }, POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [view, pollTxid, refreshStatus]);
+
+  // QR expirado → volta aos planos com mensagem leiga.
+  useEffect(() => {
+    if ((view !== "qr" && view !== "waiting") || !qr) return;
+    if (qrSecondsLeft <= 0) {
+      toast.error("Este código expirou — gere um novo.");
+      setQr(null);
+      setGrace(null);
+      setWaitingQrSecondsLeft(null);
+      setView("plans");
+    }
+  }, [view, qr, qrSecondsLeft]);
+
+  // QR expirado no aguardo sem QR restaurado (o status informa os segundos).
+  useEffect(() => {
+    if (view !== "waiting" || qr || waitingQrSecondsLeft === null) return;
+    if (waitingQrSecondsLeft <= 0) {
+      toast.error("Este código expirou — gere um novo.");
+      setWaitingQrSecondsLeft(null);
+      setWaitingTxid(null);
+      setView("plans");
+    }
+  }, [view, qr, waitingQrSecondsLeft]);
+
+  // Contagem da troca automática para a velocidade cheia (trava 1).
+  useEffect(() => {
+    if (view !== "success" || chainIn === null) return;
+    if (chainIn <= 0) {
+      setChainIn(null);
+      switchToFullSpeed();
+      return;
+    }
+    const timer = window.setTimeout(() => setChainIn((current) => (current === null ? null : current - 1)), 1000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, chainIn]);
+
+  // Retorno cativo com passe ativo: reconecta sozinho (renovação).
+  useEffect(() => {
+    if (view !== "alreadyPaid" || !paid.activePaidPass || !paid.hotspot.captiveReturn) return;
+    if (autoLoginTried.current) return;
+    autoLoginTried.current = true;
+    void connectPaid(paid.activePaidPass.txid, "direct");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view]);
+
+  const switchToFullSpeed = useCallback(() => {
+    if (!loginOnlyUrl) {
+      toast.error("Não consegui encontrar o endereço local da rede. Desligue e ligue o Wi-Fi e tente de novo.");
+      return;
+    }
+    const logoutUrl = buildRouterLogoutUrl(loginOnlyUrl);
+    if (!logoutUrl) {
+      toast.error("Não consegui encontrar o endereço local da rede. Desligue e ligue o Wi-Fi e tente de novo.");
+      return;
+    }
+    // Logout → login local na RB (trava 1): derruba a sessão de cortesia
+    // 256k e abre a sessão cheia. O retorno cativo reconecta sozinho.
+    window.location.replace(logoutUrl);
+  }, [loginOnlyUrl]);
+
+  async function connectPaid(txid: string, mode: "direct" | "logout") {
+    if (!mac) {
+      toast.error("Não consegui identificar o aparelho. Reconecte ao Wi-Fi e tente de novo.");
+      return;
+    }
+    setConnecting(true);
+    try {
+      const res = await postJson("/api/pix-pass/grant-paid", {
+        txid,
+        macAddress: mac,
+        ...(handoffId ? { handoff: handoffId } : {}),
+      });
+      if (!res.ok) {
+        toast.error(res.error ?? "Não consegui liberar o acesso. Tente de novo.");
+        return;
+      }
+      const loginUrl = buildRouterLoginUrl(res.data.loginUrl, {
+        username: res.data.username,
+        password: res.data.password,
+        destination,
+      });
+      if (!loginUrl) {
+        toast.error("Não consegui encontrar o endereço local da rede. Desligue e ligue o Wi-Fi e tente de novo.");
+        return;
+      }
+      if (mode === "direct") {
+        window.location.replace(loginUrl);
+        return;
+      }
+      const logoutUrl = buildRouterLogoutUrl(res.data.loginUrl);
+      window.location.replace(logoutUrl ?? loginUrl);
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  async function createCharge(plan: PaidPortalPlan) {
+    if (!mac) {
+      toast.error("Para comprar, conecte-se ao Wi-Fi do local e abra o portal novamente.");
+      return;
+    }
+    setCreating(true);
+    try {
+      const res = await postJson("/api/pix-pass/create", {
+        branchId: paid.branchId,
+        planId: plan.id,
+        macAddress: mac,
+        deviceType: detectDevice(navigator.userAgent),
+      });
+      if (!res.ok) {
+        toast.error(res.error ?? "Não consegui gerar o PIX agora — tente de novo.");
+        return;
+      }
+      const nextQr: QrState = {
+        txid: res.data.txid,
+        pixPayload: res.data.pixPayload,
+        pixQrImage: res.data.pixQrImage ?? null,
+        qrExpiresAt: res.data.qrExpiresAt,
+        planName: res.data.planName,
+        amountCents: res.data.amountCents,
+      };
+      setQr(nextQr);
+      setCopiedPix(false);
+      setGrace(null);
+      setView("qr");
+      try {
+        window.sessionStorage.setItem(QR_SESSION_KEY(nextQr.txid), JSON.stringify(nextQr));
+      } catch {
+        // Sem armazenamento: o QR não é restaurado no retorno da cortesia.
+      }
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function copyPixCode() {
+    if (!qr) return;
+    const ok = await copyText(qr.pixPayload);
+    if (ok) {
+      setCopiedPix(true);
+      toast.success("Código PIX copiado!");
+    } else {
+      toast.error("Não consegui copiar — selecione o código e copie manualmente.");
+    }
+    // A cortesia ativa SÓ no clique de copiar (§3.2): concede o grant e
+    // leva o navegador ao login da RB, que abre a internet estrangulada
+    // (256k) para pagar — e volta ao portal (?pix=txid) com o QR em aguardo.
+    if (grace || grantingGrace) return;
+    if (!mac) return;
+    setGrantingGrace(true);
+    try {
+      const res = await postJson("/api/pix-pass/grant-grace", {
+        txid: qr.txid,
+        macAddress: mac,
+        ...(handoffId ? { handoff: handoffId } : {}),
+      });
+      if (!res.ok) {
+        // Sem cortesia, o QR continua valendo: paga por 4G ou outro celular.
+        toast.error(res.error ?? "A cortesia não foi liberada agora — você ainda pode pagar com outro celular ou pelo 4G.");
+        return;
+      }
+      setGrace({
+        active: true,
+        sessionSeconds: res.data.sessionSeconds ?? 300,
+        grantedAtMs: Date.now(),
+      });
+      const loginUrl = buildRouterLoginUrl(res.data.loginUrl, {
+        username: res.data.username,
+        password: res.data.password,
+        destination: `${window.location.origin}/portal/${encodeURIComponent(slug)}?pix=${encodeURIComponent(qr.txid)}`,
+      });
+      if (!loginUrl) {
+        toast.error("Cortesia liberada, mas não consegui abrir a rede. Desligue e ligue o Wi-Fi.");
+        return;
+      }
+      window.location.replace(loginUrl);
+    } finally {
+      setGrantingGrace(false);
+    }
+  }
+
+  async function verifyNow() {
+    const txid = qr?.txid ?? waitingTxid;
+    if (!txid || verifying) return;
+    setVerifying(true);
+    try {
+      await refreshStatus(txid, true);
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  async function redeem() {
+    if (!mac) {
+      toast.error("Para recuperar o acesso, conecte-se ao Wi-Fi do local e abra o portal novamente.");
+      return;
+    }
+    const code = redeemCode.trim();
+    if (code.replace(/[^A-Za-z0-9]/g, "").length !== 8) {
+      toast.error("Código inválido. São 8 letras e números — confira e tente de novo.");
+      return;
+    }
+    setRedeeming(true);
+    try {
+      const res = await postJson("/api/pix-pass/redeem", {
+        branchId: paid.branchId,
+        code,
+        macAddress: mac,
+        ...(handoffId ? { handoff: handoffId } : {}),
+      });
+      if (!res.ok) {
+        toast.error(res.error ?? "Não consegui recuperar o acesso. Tente de novo.");
+        return;
+      }
+      if (!res.data.loginUrl || !res.data.username || !res.data.password) {
+        toast.success("Acesso transferido para este aparelho! Reconecte ao Wi-Fi.");
+        setView("plans");
+        return;
+      }
+      const loginUrl = buildRouterLoginUrl(res.data.loginUrl, {
+        username: res.data.username,
+        password: res.data.password,
+        destination,
+      });
+      if (!loginUrl) {
+        toast.success("Acesso transferido para este aparelho! Reconecte ao Wi-Fi.");
+        setView("plans");
+        return;
+      }
+      window.location.replace(loginUrl);
+    } finally {
+      setRedeeming(false);
+    }
+  }
+
+  const identity = (
+    <div className="flex flex-col items-center gap-3 text-center">
+      {portal.logoUrl ? (
+        <img
+          src={portal.logoUrl}
+          alt={`Logo ${portal.companyName}`}
+          className="h-auto max-h-[72px] w-auto max-w-[210px] object-contain"
+        />
+      ) : (
+        <span
+          className="font-display text-3xl font-black tracking-tight"
+          style={{ color: "var(--portal-accent-on)" }}
+        >
+          {(portal.companyName || portal.name).charAt(0)}
+        </span>
+      )}
+      <div className="space-y-1">
+        <h1 className={`text-[color:var(--portal-text)] ${theme.typography.titleClass}`}>
+          {portal.companyName || portal.name}
+        </h1>
+        <p className={`text-[color:var(--portal-muted)] ${theme.typography.subtitleClass}`}>
+          {portal.location || "Unidade Manos Tech"}
+        </p>
+      </div>
+    </div>
+  );
+
+  const footer = (
+    <div className="flex flex-col items-center space-y-1 pb-8 text-center opacity-60">
+      <p className="flex items-center gap-1.5 text-[9px] font-medium uppercase tracking-widest text-[color:var(--portal-faint)]">
+        <ShieldCheck className="size-3" style={{ color: "var(--portal-accent-on)" }} />
+        Wi-Fi por ManosTech System
+      </p>
+      {portal.resellerBrandName ? (
+        <p className="text-[10px] text-[color:var(--portal-faint)]">
+          Fornecido por <span className="font-semibold">{portal.resellerBrandName}</span>
+        </p>
+      ) : (
+        <p className="text-[10px] text-[color:var(--portal-faint)]">
+          Tecnologia <span className="font-semibold">Manos Tech</span>
+        </p>
+      )}
+    </div>
+  );
+
+  const noMacBanner = !mac ? (
+    <div className="rounded-xl border border-amber-400/40 bg-amber-400/10 p-3.5 text-sm text-[color:var(--portal-text)]">
+      Para comprar, conecte-se ao Wi-Fi do local e abra o portal novamente — sem identificar o
+      aparelho não dá para liberar o acesso.
+    </div>
+  ) : null;
+
+  return (
+    <div
+      className={`relative flex min-h-[100svh] flex-col items-center overflow-x-clip text-foreground antialiased ${theme.typography.fontClass} ${theme.typography.shellPadClass} ${theme.typography.shellAlignClass} ${theme.rootClass}`}
+      style={theme.rootStyle}
+    >
+      <div className="relative w-full max-w-[460px] animate-in fade-in slide-in-from-bottom-4 duration-1000">
+        <div className="space-y-5">
+          {identity}
+
+          {view === "plans" && (
+            <Card className={`overflow-hidden ${theme.cardClass}`} style={theme.cardStyle}>
+              <CardContent className="space-y-5 p-6 text-center">
+                <div className="space-y-1">
+                  <h2 className="font-display text-xl font-bold text-[color:var(--portal-text)]">
+                    Wi-Fi pago
+                  </h2>
+                  <p className="text-sm text-[color:var(--portal-muted)]">
+                    Escolha um plano e pague com PIX. Sem cadastro, sem aplicativo.
+                  </p>
+                </div>
+
+                {noMacBanner}
+
+                {paid.salesPaused ? (
+                  <div className="space-y-2 rounded-2xl border border-[color:var(--portal-border)] bg-[color:var(--portal-surface-alt)] p-5">
+                    <p className="font-semibold text-[color:var(--portal-text)]">
+                      Vendas pausadas no momento
+                    </p>
+                    <p className="text-sm text-[color:var(--portal-muted)]">
+                      Esta unidade não tem planos à venda agora. Fale com a equipe do local.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-2 text-left">
+                      {paid.plans.map((plan) => {
+                        const selected = selectedPlan?.id === plan.id;
+                        return (
+                          <button
+                            key={plan.id}
+                            type="button"
+                            onClick={() => setSelectedPlan(plan)}
+                            aria-pressed={selected}
+                            className={`flex w-full items-center justify-between gap-3 rounded-2xl border p-4 text-left transition ${
+                              selected
+                                ? "border-[color:var(--portal-accent-on)] ring-1 ring-[color:var(--portal-accent-on)]"
+                                : "border-[color:var(--portal-border)] bg-[color:var(--portal-surface-alt)]"
+                            }`}
+                          >
+                            <span>
+                              <span className="block font-display text-base font-bold text-[color:var(--portal-text)]">
+                                {plan.name}
+                              </span>
+                              <span className="block text-xs text-[color:var(--portal-muted)]">
+                                {formatPaidPlanDuration(plan.durationMinutes)} ·{" "}
+                                {formatPaidPlanSpeed(plan.downloadKbps, plan.uploadKbps)}
+                              </span>
+                            </span>
+                            <span className="shrink-0 font-display text-lg font-black text-[color:var(--portal-text)]">
+                              {formatPaidPlanPrice(plan.amountCents)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {selectedPlan && (
+                      <div className="space-y-3 text-left">
+                        <details open className="rounded-2xl border border-[color:var(--portal-border)] bg-[color:var(--portal-surface-alt)] p-4">
+                          <summary className="cursor-pointer text-sm font-semibold text-[color:var(--portal-text)]">
+                            Antes de gerar o PIX — o que guardamos
+                          </summary>
+                          <p className="pt-2 text-xs leading-relaxed text-[color:var(--portal-muted)]">
+                            {LGPD_NOTICE}
+                          </p>
+                        </details>
+                        <Button
+                          type="button"
+                          className={`h-12 w-full ${theme.buttonSizeClass} ${theme.buttonClass}`}
+                          style={theme.buttonStyle}
+                          disabled={creating || !mac}
+                          onClick={() => void createCharge(selectedPlan)}
+                        >
+                          {creating ? (
+                            <span className="flex items-center gap-2">
+                              <Loader2 className="size-5 animate-spin" />
+                              Gerando o PIX...
+                            </span>
+                          ) : (
+                            <span className="flex items-center gap-2">
+                              <QrCode className="size-5" />
+                              Gerar código PIX — {formatPaidPlanPrice(selectedPlan.amountCents)}
+                            </span>
+                          )}
+                        </Button>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setView("redeem")}
+                  className="text-xs font-medium text-[color:var(--portal-muted)] underline underline-offset-2"
+                >
+                  Já paguei e mudei de aparelho? Recuperar acesso
+                </button>
+              </CardContent>
+            </Card>
+          )}
+
+          {(view === "qr" || view === "waiting") && qr && (
+            <Card className={`overflow-hidden ${theme.cardClass}`} style={theme.cardStyle}>
+              <CardContent className="space-y-5 p-6 text-center">
+                <div className="space-y-1">
+                  <h2 className="font-display text-xl font-bold text-[color:var(--portal-text)]">
+                    Pague com PIX
+                  </h2>
+                  <p className="text-sm text-[color:var(--portal-muted)]">
+                    {qr.planName} · {formatPaidPlanPrice(qr.amountCents)} · expira em{" "}
+                    {formatSecondsLeft(qrSecondsLeft)}
+                  </p>
+                </div>
+
+                {qrImageSrc(qr.pixQrImage) ? (
+                  <img
+                    src={qrImageSrc(qr.pixQrImage) as string}
+                    alt="QR Code PIX"
+                    className="mx-auto size-56 rounded-2xl bg-white p-3"
+                  />
+                ) : (
+                  <div className="mx-auto flex size-56 flex-col items-center justify-center gap-2 rounded-2xl bg-white p-4 text-slate-900">
+                    <QrCode className="size-8" />
+                    <p className="break-all font-mono text-[11px] leading-relaxed">{qr.pixPayload}</p>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <Button
+                    type="button"
+                    className={`h-12 w-full ${theme.buttonSizeClass} ${theme.buttonClass}`}
+                    style={theme.buttonStyle}
+                    disabled={grantingGrace}
+                    onClick={() => void copyPixCode()}
+                  >
+                    {grantingGrace ? (
+                      <span className="flex items-center gap-2">
+                        <Loader2 className="size-5 animate-spin" />
+                        Liberando a cortesia...
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-2">
+                        <Copy className="size-5" />
+                        {copiedPix ? "Copiado! Toque de novo para pagar" : "Copiar código PIX"}
+                      </span>
+                    )}
+                  </Button>
+                  <p className="text-xs leading-relaxed text-[color:var(--portal-muted)]">
+                    Copie o código para pagar no app do banco. Ao copiar, liberamos 5 minutos de
+                    internet para você pagar — depois o QR continua valendo até expirar.
+                  </p>
+                  {grace?.active && (
+                    <p className="flex items-center justify-center gap-1.5 text-xs font-semibold text-[color:var(--portal-text)]">
+                      <Clock3 className="size-3.5" />
+                      Cortesia ativa — {formatSecondsLeft(graceSecondsLeft)} de internet para pagar
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-2 border-t border-[color:var(--portal-border)] pt-4">
+                  <p className="flex items-center justify-center gap-2 text-sm text-[color:var(--portal-muted)]">
+                    <Loader2 className="size-4 animate-spin" />
+                    Aguardando o pagamento...
+                  </p>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-11 w-full gap-2 border-[color:var(--portal-border)] bg-transparent text-[color:var(--portal-text)]"
+                    disabled={verifying}
+                    onClick={() => void verifyNow()}
+                  >
+                    <RefreshCw className="size-4" />
+                    {verifying ? "Verificando..." : "Já paguei, verificar agora"}
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQr(null);
+                      setGrace(null);
+                      setView("plans");
+                    }}
+                    className="text-xs font-medium text-[color:var(--portal-muted)] underline underline-offset-2"
+                  >
+                    Escolher outro plano
+                  </button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {view === "waiting" && !qr && waitingTxid && (
+            <Card className={`overflow-hidden ${theme.cardClass}`} style={theme.cardStyle}>
+              <CardContent className="space-y-5 p-6 text-center">
+                <div className="space-y-1">
+                  <h2 className="font-display text-xl font-bold text-[color:var(--portal-text)]">
+                    Código copiado — pague no app do banco
+                  </h2>
+                  <p className="text-sm text-[color:var(--portal-muted)]">
+                    O código PIX já está na sua área de transferência. Cole no app do banco para
+                    pagar
+                    {waitingQrSecondsLeft !== null
+                      ? ` — o código expira em ${formatSecondsLeft(waitingQrSecondsLeft)}`
+                      : ""}
+                    .
+                  </p>
+                </div>
+                <p className="flex items-center justify-center gap-2 text-sm text-[color:var(--portal-muted)]">
+                  <Loader2 className="size-4 animate-spin" />
+                  Aguardando o pagamento...
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-11 w-full gap-2 border-[color:var(--portal-border)] bg-transparent text-[color:var(--portal-text)]"
+                  disabled={verifying}
+                  onClick={() => void verifyNow()}
+                >
+                  <RefreshCw className="size-4" />
+                  {verifying ? "Verificando..." : "Já paguei, verificar agora"}
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWaitingTxid(null);
+                    setWaitingQrSecondsLeft(null);
+                    setView("plans");
+                  }}
+                  className="text-xs font-medium text-[color:var(--portal-muted)] underline underline-offset-2"
+                >
+                  Escolher outro plano
+                </button>
+              </CardContent>
+            </Card>
+          )}
+
+          {view === "success" && success && (
+            <Card className={`overflow-hidden ${theme.cardClass}`} style={theme.cardStyle}>
+              <CardContent className="space-y-6 p-8 text-center">
+                <div className="mx-auto flex size-20 items-center justify-center rounded-full bg-primary/10 ring-1 ring-primary/20">
+                  <CheckCircle2 className="size-10 text-primary" />
+                </div>
+                <div className="space-y-2">
+                  <h2 className="font-display text-2xl font-bold text-[color:var(--portal-text)]">
+                    Pagamento confirmado!
+                  </h2>
+                  <p className="text-sm text-[color:var(--portal-muted)]">
+                    {success.planName ? `${success.planName} · ` : ""}tempo restante:{" "}
+                    <strong className="text-[color:var(--portal-text)]">
+                      {formatSecondsLeft(successSecondsLeft)}
+                    </strong>
+                  </p>
+                </div>
+
+                {success.rescueCode && (
+                  <div className="space-y-2 rounded-2xl border border-[color:var(--portal-border)] bg-[color:var(--portal-surface-alt)] p-5">
+                    <p className="flex items-center justify-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[color:var(--portal-muted)]">
+                      <KeyRound className="size-3.5" />
+                      Seu código de resgate — guarde!
+                    </p>
+                    <p className="font-mono text-2xl font-black tracking-widest text-[color:var(--portal-text)]">
+                      {formatRescueCode(success.rescueCode)}
+                    </p>
+                    <p className="text-xs leading-relaxed text-[color:var(--portal-muted)]">
+                      Se o celular trocar de rede ou você mudar de aparelho, use este código em
+                      “Recuperar acesso” para transferir o tempo sem pagar de novo.
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-11 w-full gap-2 border-[color:var(--portal-border)] bg-transparent text-[color:var(--portal-text)]"
+                      onClick={async () => {
+                        setChainIn(null);
+                        const ok = await copyText(formatRescueCode(success.rescueCode as string));
+                        toast[ok ? "success" : "error"](
+                          ok ? "Código copiado!" : "Não consegui copiar — anote o código.",
+                        );
+                      }}
+                    >
+                      <Copy className="size-4" />
+                      Copiar código de resgate
+                    </Button>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <Button
+                    type="button"
+                    className={`h-12 w-full ${theme.buttonSizeClass} ${theme.buttonClass}`}
+                    style={theme.buttonStyle}
+                    onClick={() => {
+                      setChainIn(null);
+                      switchToFullSpeed();
+                    }}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Wifi className="size-5" />
+                      {chainIn !== null
+                        ? `Conectar com velocidade cheia (${chainIn}s)`
+                        : "Conectar com velocidade cheia"}
+                    </span>
+                  </Button>
+                  <p className="text-xs leading-relaxed text-[color:var(--portal-muted)]">
+                    A conexão troca sozinha para a velocidade cheia. Se nada acontecer, desligue
+                    e ligue o Wi-Fi do aparelho.
+                  </p>
+                </div>
+
+                {!portal.resellerBrandName && (
+                  <Button asChild variant="outline" className="h-11 w-full gap-2 border-[color:var(--portal-border)] bg-transparent text-[color:var(--portal-text)]">
+                    <a href="/">Conhecer a ManosTech</a>
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {view === "alreadyPaid" && paid.activePaidPass && (
+            <Card className={`overflow-hidden ${theme.cardClass}`} style={theme.cardStyle}>
+              <CardContent className="space-y-6 p-8 text-center">
+                <div className="mx-auto flex size-20 items-center justify-center rounded-full bg-primary/10 ring-1 ring-primary/20">
+                  <CheckCircle2 className="size-10 text-primary" />
+                </div>
+                <div className="space-y-2">
+                  <h2 className="font-display text-2xl font-bold text-[color:var(--portal-text)]">
+                    Você já tem Wi-Fi pago
+                  </h2>
+                  <p className="text-sm text-[color:var(--portal-muted)]">
+                    {paid.activePaidPass.planName ? `${paid.activePaidPass.planName} · ` : ""}
+                    tempo restante:{" "}
+                    <strong className="text-[color:var(--portal-text)]">
+                      {formatSecondsLeft(alreadyPaidSecondsLeft)}
+                    </strong>
+                  </p>
+                </div>
+
+                {paid.activePaidPass.rescueCode && (
+                  <div className="space-y-2 rounded-2xl border border-[color:var(--portal-border)] bg-[color:var(--portal-surface-alt)] p-5">
+                    <p className="flex items-center justify-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[color:var(--portal-muted)]">
+                      <KeyRound className="size-3.5" />
+                      Seu código de resgate
+                    </p>
+                    <p className="font-mono text-2xl font-black tracking-widest text-[color:var(--portal-text)]">
+                      {formatRescueCode(paid.activePaidPass.rescueCode)}
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="h-11 w-full gap-2 border-[color:var(--portal-border)] bg-transparent text-[color:var(--portal-text)]"
+                      onClick={async () => {
+                        const ok = await copyText(formatRescueCode(paid.activePaidPass?.rescueCode ?? ""));
+                        toast[ok ? "success" : "error"](
+                          ok ? "Código copiado!" : "Não consegui copiar — anote o código.",
+                        );
+                      }}
+                    >
+                      <Copy className="size-4" />
+                      Copiar código de resgate
+                    </Button>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <Button
+                    type="button"
+                    className={`h-12 w-full ${theme.buttonSizeClass} ${theme.buttonClass}`}
+                    style={theme.buttonStyle}
+                    disabled={connecting}
+                    onClick={() => {
+                      if (paid.activePaidPass) void connectPaid(paid.activePaidPass.txid, "logout");
+                    }}
+                  >
+                    {connecting ? (
+                      <span className="flex items-center gap-2">
+                        <Loader2 className="size-5 animate-spin" />
+                        Conectando...
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-2">
+                        <Wifi className="size-5" />
+                        Conectar
+                      </span>
+                    )}
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => setView("plans")}
+                    className="text-xs font-medium text-[color:var(--portal-muted)] underline underline-offset-2"
+                  >
+                    Comprar mais tempo
+                  </button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {view === "redeem" && (
+            <Card className={`overflow-hidden ${theme.cardClass}`} style={theme.cardStyle}>
+              <CardContent className="space-y-5 p-6 text-center">
+                <div className="space-y-1">
+                  <h2 className="font-display text-xl font-bold text-[color:var(--portal-text)]">
+                    Recuperar acesso
+                  </h2>
+                  <p className="text-sm text-[color:var(--portal-muted)]">
+                    Digite o código de resgate de 8 letras e números que apareceu na tela de
+                    confirmação do pagamento. O acesso passa para este aparelho.
+                  </p>
+                </div>
+                {noMacBanner}
+                <div className="space-y-1.5 text-left">
+                  <Label htmlFor="rescueCode" className="ml-1 text-[color:var(--portal-text)]">
+                    Código de resgate
+                  </Label>
+                  <Input
+                    id="rescueCode"
+                    value={redeemCode}
+                    onChange={(e) => setRedeemCode(e.target.value.toUpperCase().slice(0, 9))}
+                    placeholder="K7M9-P2X4"
+                    autoComplete="off"
+                    autoCapitalize="characters"
+                    className="text-center font-mono text-lg tracking-[0.2em]"
+                    style={theme.inputStyle}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  className={`h-12 w-full ${theme.buttonSizeClass} ${theme.buttonClass}`}
+                  style={theme.buttonStyle}
+                  disabled={redeeming || !mac}
+                  onClick={() => void redeem()}
+                >
+                  {redeeming ? (
+                    <span className="flex items-center gap-2">
+                      <Loader2 className="size-5 animate-spin" />
+                      Recuperando...
+                    </span>
+                  ) : (
+                    "Recuperar meu acesso"
+                  )}
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setView(paid.activePaidPass ? "alreadyPaid" : "plans")}
+                  className="text-xs font-medium text-[color:var(--portal-muted)] underline underline-offset-2"
+                >
+                  Voltar
+                </button>
+              </CardContent>
+            </Card>
+          )}
+
+          {footer}
+        </div>
+      </div>
+    </div>
+  );
+}
