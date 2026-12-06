@@ -31,18 +31,18 @@
 import { resolvePaidMode, type PaidMode, type PaidModeSchedule } from "./pix-paid-mode";
 import { isPixPspProvider, type PixPspProvider } from "./pix-psp";
 
-/** Cortesia: 3 min, 2M/2M, Idle-Timeout 60 s (trava 1, §3.2/§6.2). */
+/** Cortesia: 3 min, 2M/2M, Idle-Timeout 180 s (trava 1, §3.2/§6.2). */
 export const PIX_GRACE_SESSION_SECONDS = 180;
 /** Backoff (trava 5, §8.4): em pico de cortesias não pagas, 3 min → 2 min. */
 export const PIX_GRACE_BACKOFF_SESSION_SECONDS = 120;
 /**
- * Fase 2 (auditoria A9): 15 s sem tráfego derrubava a sessão de cortesia
- * no meio do pagamento — no app do banco, 15 s parado (senha, Face ID,
- * leitura) é rotina. 60 s cobre o pagamento sem afrouxar o teto da
- * sessão (180 s) nem o anti-abuso: a cortesia continua curta e some
- * sozinha no fim do tempo.
+ * Fluxo prático (06/12): 60 s derrubava a cortesia no meio do pagamento
+ * no app do banco (o polling para em 2º plano e o cliente fica parado
+ * com calma — senha, Face ID, leitura). 180 s = o teto da sessão: o
+ * idle nunca mata a cortesia antes do fim dos 3 min, e o anti-abuso
+ * segue no limite de 3 cortesias/1h por aparelho + breaker da filial.
  */
-export const PIX_GRACE_IDLE_TIMEOUT_SECONDS = 60;
+export const PIX_GRACE_IDLE_TIMEOUT_SECONDS = 180;
 export const PIX_GRACE_DOWNLOAD_KBPS = 2048;
 export const PIX_GRACE_UPLOAD_KBPS = 2048;
 

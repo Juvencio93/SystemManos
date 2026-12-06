@@ -48,12 +48,15 @@ import {
   formatPaidPlanSpeed,
   formatRescueCode,
   formatSecondsLeft,
+  restoreSavedQr,
+  shouldAutoConnectPaid,
+  shouldSkipSuccessChain,
+  SUCCESS_CHAIN_COUNTDOWN_SECONDS,
+  type SavedPixQr,
 } from "@/lib/pix-portal";
 import type { PaidPortalData, PaidPortalPlan } from "@/lib/portal.functions";
 
 const POLL_INTERVAL_MS = 4000;
-/** Troca automática para a velocidade cheia após o pagamento (trava 1). */
-const SUCCESS_CHAIN_COUNTDOWN_SECONDS = 8;
 
 const LGPD_NOTICE =
   "Para liberar seu acesso, guardamos o identificador do aparelho (MAC), o IP, a hora e o código da compra. Esses dados servem só para executar o acesso que você contratou e para a guarda obrigatória do registro de conexão por 12 meses (Lei 12.965/2014 — Marco Civil da Internet). Nada vai para marketing e você não vira contato da empresa.";
@@ -69,14 +72,7 @@ type PortalIdentity = {
   paid: PaidPortalData;
 };
 
-type QrState = {
-  txid: string;
-  pixPayload: string;
-  pixQrImage: string | null;
-  qrExpiresAt: string;
-  planName: string;
-  amountCents: number;
-};
+type QrState = SavedPixQr;
 
 type PaidSuccess = {
   txid: string;
@@ -263,6 +259,10 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
   const [verifying, setVerifying] = useState(false);
   const [chainIn, setChainIn] = useState<number | null>(null);
   const [connecting, setConnecting] = useState(false);
+  // Fluxo prático (06/12): a falha da reconexão do já-pago aparece NA
+  // TELA (não some como toast) — quase sempre a saída é desligar e
+  // ligar o Wi-Fi (a mensagem do servidor já diz isso).
+  const [alreadyPaidError, setAlreadyPaidError] = useState<string | null>(null);
   const [redeemCode, setRedeemCode] = useState("");
   const [redeeming, setRedeeming] = useState(false);
   const autoLoginTried = useRef(false);
@@ -308,8 +308,9 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
   }, [paid.nextFreeAt, nowMs]);
 
   // Restaura o QR após o login de cortesia (?pix=txid): o payload fica na
-  // sessionStorage; sem ele, a tela de aguardo mostra o estado sem o QR
-  // (o código já está na área de transferência).
+  // sessionStorage. Sem ele (iOS CNA→Safari perde o storage na troca de
+  // app), rebusca o QR no servidor sozinho — esperar o toque em "Mostrar
+  // meu QR novamente" deixava o cliente sem o código na hora de pagar.
   useEffect(() => {
     if (view !== "waiting") return;
     const txid = waitingTxid;
@@ -317,14 +318,15 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       setView("plans");
       return;
     }
+    let restoredQr = false;
     try {
-      const raw = window.sessionStorage.getItem(QR_SESSION_KEY(txid));
-      if (raw) {
-        const saved = JSON.parse(raw) as QrState;
-        if (saved.txid === txid) setQr(saved);
+      const saved = restoreSavedQr(window.sessionStorage.getItem(QR_SESSION_KEY(txid)), txid);
+      if (saved) {
+        setQr(saved);
+        restoredQr = true;
       }
     } catch {
-      // Sem QR salvo: segue no aguardo sem a imagem.
+      // Sem armazenamento: segue sem o QR salvo.
     }
     // Fase 2 (auditoria M15): reconstrói o contador da cortesia a partir
     // do instante concedido (persistido junto com o QR) — sem isso o
@@ -346,7 +348,14 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     } catch {
       // Sem cortesia salva: segue sem o contador.
     }
-    void refreshStatus(txid, false, true);
+    if (restoredQr) {
+      void refreshStatus(txid, false, true);
+    } else {
+      // Sem QR salvo: o showQrAgain rebusca o payload no servidor (com
+      // handoff) e já trata pago/expirado — sem o refreshStatus junto
+      // para não bater 2 vezes no rate limit da rota de status.
+      void showQrAgain();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
 
@@ -419,13 +428,18 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
   // Volta do app do banco: o iOS suspende os timers da página enquanto o
   // cliente paga fora dela, então o polling para — ao voltar, verifica na
   // hora (force) em vez de esperar o próximo ciclo. Sem isso, o pagamento
-  // confirmado lá fora nunca vira tela de sucesso aqui.
+  // confirmado lá fora nunca vira tela de sucesso aqui. Já pago + cortesia
+  // expirada: troca direto para a velocidade cheia, sem a contagem.
   useEffect(() => {
     if ((view !== "qr" && view !== "waiting") || !pollTxid) return;
-    const onReturn = () => {
+    const onReturn = async () => {
       if (document.visibilityState !== "visible") return;
       if (Date.now() - lastStatusCheckMs.current < 3000) return;
-      void refreshStatus(pollTxid, true, true);
+      const paidNow = await refreshStatus(pollTxid, true, true);
+      if (paidNow && shouldSkipSuccessChain(Boolean(grace))) {
+        setChainIn(null);
+        switchToFullSpeed();
+      }
     };
     document.addEventListener("visibilitychange", onReturn);
     window.addEventListener("focus", onReturn);
@@ -433,7 +447,8 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       document.removeEventListener("visibilitychange", onReturn);
       window.removeEventListener("focus", onReturn);
     };
-  }, [view, pollTxid, refreshStatus]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, pollTxid, refreshStatus, grace]);
 
   // Fase 0 (auditoria C3): a expiração do QR NÃO é decidida pelo relógio
   // local. O status do servidor verifica o pagamento na API do PSP antes
@@ -456,9 +471,13 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, chainIn]);
 
-  // Retorno cativo com passe ativo: reconecta sozinho (renovação).
+  // Retorno cativo com passe ativo: reconecta sozinho (renovação). Sem
+  // retorno cativo, tenta mesmo assim quando há link-login-only (do
+  // handoff ou da URL) — o servidor valida o handoff; se a sessão
+  // expirou, a falha aparece na tela (não some como toast).
   useEffect(() => {
-    if (view !== "alreadyPaid" || !paid.activePaidPass || !paid.hotspot.captiveReturn) return;
+    if (!shouldAutoConnectPaid(Boolean(paid.activePaidPass), loginOnlyUrl)) return;
+    if (view !== "alreadyPaid" || !paid.activePaidPass) return;
     if (autoLoginTried.current) return;
     autoLoginTried.current = true;
     void connectPaid(paid.activePaidPass.txid, "direct");
@@ -482,9 +501,10 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
 
   async function connectPaid(txid: string, mode: "direct" | "logout") {
     if (!mac) {
-      toast.error("Não consegui identificar o aparelho. Reconecte ao Wi-Fi e tente de novo.");
+      setAlreadyPaidError("Não consegui identificar o aparelho. Desligue e ligue o Wi-Fi e tente de novo.");
       return;
     }
+    setAlreadyPaidError(null);
     setConnecting(true);
     try {
       const res = await postJson("/api/pix-pass/grant-paid", {
@@ -493,7 +513,12 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
         ...(handoffId ? { handoff: handoffId } : {}),
       });
       if (!res.ok) {
-        toast.error(res.error ?? "Não consegui liberar o acesso. Tente de novo.");
+        // Falha na reconexão do já-pago: mostra na tela, não some como
+        // toast — a saída é quase sempre desligar e ligar o Wi-Fi (a
+        // mensagem do servidor já diz isso quando a sessão expirou).
+        setAlreadyPaidError(
+          res.error ?? "Não consegui liberar o acesso. Desligue e ligue o Wi-Fi e tente de novo.",
+        );
         return;
       }
       const loginUrl = buildRouterLoginUrl(res.data.loginUrl, {
@@ -1206,7 +1231,10 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                       variant="outline"
                       className="h-11 w-full gap-2 border-[color:var(--portal-border)] bg-transparent text-[color:var(--portal-text)]"
                       onClick={async () => {
-                        setChainIn(null);
+                        // Copiar o código não cancela a troca automática:
+                        // reinicia a contagem (o código continua visível
+                        // depois, na tela de já-pago).
+                        setChainIn(SUCCESS_CHAIN_COUNTDOWN_SECONDS);
                         const ok = await copyText(formatRescueCode(success.rescueCode as string));
                         toast[ok ? "success" : "error"](
                           ok ? "Código copiado!" : "Não consegui copiar — anote o código.",
@@ -1341,6 +1369,12 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                     {paid.activePaidPass.txid}
                   </button>
                 </p>
+
+                {alreadyPaidError && (
+                  <p className="rounded-xl border border-amber-400/40 bg-amber-400/10 p-3.5 text-sm font-medium text-[color:var(--portal-text)]">
+                    {alreadyPaidError}
+                  </p>
+                )}
 
                 <div className="space-y-2">
                   <Button

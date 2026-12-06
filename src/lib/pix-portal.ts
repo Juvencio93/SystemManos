@@ -143,3 +143,86 @@ export function formatRescueCode(code: string | null): string {
   if (!code || code.length !== 8) return code ?? "";
   return `${code.slice(0, 4)}-${code.slice(4)}`;
 }
+
+// ---------------------------------------------------------------------------
+// Fluxo prático (ordem dele, 06/12) — decisões do portal pago que vivem
+// aqui para serem testadas sem DOM: o componente só as aplica.
+// ---------------------------------------------------------------------------
+
+/**
+ * Troca automática para a velocidade cheia após o pagamento (trava 1).
+ * 3 s bastam: o código de resgate já é exibido depois, na tela de
+ * já-pago — esperar 8 s olhando para a tela de sucesso não ajuda o
+ * cliente a pagar mais rápido.
+ */
+export const SUCCESS_CHAIN_COUNTDOWN_SECONDS = 3;
+
+/** QR salvo na sessionStorage para restaurar após o login de cortesia. */
+export type SavedPixQr = {
+  txid: string;
+  pixPayload: string;
+  pixQrImage: string | null;
+  qrExpiresAt: string;
+  planName: string;
+  amountCents: number;
+};
+
+/**
+ * Restaura o QR salvo (sessionStorage) após o login de cortesia
+ * (?pix=txid). Devolve null quando não há nada salvo, o JSON está
+ * corrompido, o txid não bate ou faltam os campos do QR — nesse caso o
+ * portal rebusca o payload no servidor (showQrAgain) em vez de deixar
+ * a tela de aguardo sem o código. O iOS perde a sessionStorage na
+ * troca CNA→Safari, então "sem QR salvo" é caminho normal, não erro.
+ */
+export function restoreSavedQr(raw: string | null, txid: string): SavedPixQr | null {
+  if (!raw) return null;
+  let saved: unknown;
+  try {
+    saved = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!saved || typeof saved !== "object") return null;
+  const candidate = saved as Partial<SavedPixQr>;
+  if (candidate.txid !== txid) return null;
+  if (
+    typeof candidate.pixPayload !== "string" ||
+    candidate.pixPayload.length === 0 ||
+    typeof candidate.qrExpiresAt !== "string" ||
+    typeof candidate.planName !== "string" ||
+    typeof candidate.amountCents !== "number"
+  ) {
+    return null;
+  }
+  return {
+    txid: candidate.txid,
+    pixPayload: candidate.pixPayload,
+    pixQrImage: typeof candidate.pixQrImage === "string" ? candidate.pixQrImage : null,
+    qrExpiresAt: candidate.qrExpiresAt,
+    planName: candidate.planName,
+    amountCents: candidate.amountCents,
+  };
+}
+
+/**
+ * Volta do app do banco já pago: pula a contagem e troca direto para a
+ * velocidade cheia quando a cortesia já expirou (não há sessão de 2M
+ * para trocar — esperar a contagem é ficar olhando para a tela de
+ * sucesso sem motivo). Com a cortesia ainda ativa, a contagem normal
+ * vale (o cliente vê o código de resgate antes da troca).
+ */
+export function shouldSkipSuccessChain(graceActive: boolean): boolean {
+  return !graceActive;
+}
+
+/**
+ * Tela "Você já tem Wi-Fi pago": tenta o login sozinho quando há
+ * link-login-only (do handoff ou da URL) — sem retorno cativo, a
+ * tentativa ainda vale: o servidor valida o handoff e, se a sessão
+ * expirou, a tela diz para desligar e ligar o Wi-Fi. Sem
+ * link-login-only não há para onde navegar: não tenta.
+ */
+export function shouldAutoConnectPaid(hasActivePass: boolean, loginOnlyUrl: string | null): boolean {
+  return hasActivePass && typeof loginOnlyUrl === "string" && loginOnlyUrl.length > 0;
+}
