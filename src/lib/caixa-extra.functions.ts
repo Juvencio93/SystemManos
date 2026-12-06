@@ -42,6 +42,7 @@ import {
 import { decryptSecret, encryptSecret, maskStoredSecret } from "@/lib/crypto.server";
 import { getBranchDisplayName, getCompanyDisplayName } from "@/lib/name-utils";
 import { getPixPspAdapter, pixPassWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
+import { DEFAULT_PAID_PLANS } from "@/lib/pix-default-plans";
 
 const targetSchema = z.object({
   kind: z.enum(["company", "branch"]),
@@ -784,6 +785,11 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
       saved = inserted as BranchPixConfigRow;
     }
 
+    // Primeira configuração do Pix na filial: nasce com os planos padrão
+    // (só quando ainda não há nenhum plano; best-effort, nunca derruba
+    // o salvamento).
+    await seedDefaultPaidPlansBestEffort(admin, scope);
+
     return {
       success: true,
       config: toPublicConfig(saved, manualWebhookUrl, validationMode),
@@ -839,6 +845,61 @@ export async function insertPaidPlan(
     throw new Error("Não foi possível criar o plano.");
   }
   return plan as PaidPlanRow;
+}
+
+/**
+ * Semeia os planos padrão do Caixa Extra (`DEFAULT_PAID_PLANS`) na filial.
+ *
+ * Regra (ordem do Gabriel, 05/12): toda filial que ativa/configura o Pix
+ * pela primeira vez já nasce com os 3 planos, sem cadastrar na mão.
+ * - Só semeia quando a filial ainda não tem NENHUM plano (nem ativo nem
+ *   inativo): filial com planos personalizados nunca é alterada.
+ * - Idempotente: rodar 2x não duplica — a 2ª vez vê os planos e não cria
+ *   nada; e uma semeadura concorrente (mesmo nome) é engolida pela
+ *   unicidade (company_id, branch_id, name) da tabela.
+ *
+ * Devolve quantos planos foram criados. Erro inesperado (ex.: tabela
+ * ausente) propaga — quem chama decide (os salvamentos de config/modo
+ * chamam via `seedDefaultPaidPlansBestEffort` e nunca falham por isso).
+ */
+export async function seedDefaultPaidPlans(admin: any, scope: Scope): Promise<number> {
+  if (!scope.branchId) return 0;
+
+  const { data: existingPlans, error: countError } = await admin
+    .from("wifi_paid_plans")
+    .select("id")
+    .eq("company_id", scope.companyId)
+    .eq("branch_id", scope.branchId);
+  if (countError) {
+    if (isMissingCaixaExtraTable(countError)) throw missingTableError();
+    throw new Error("Não foi possível verificar os planos existentes.");
+  }
+  if (Array.isArray(existingPlans) && existingPlans.length > 0) return 0;
+
+  let created = 0;
+  for (const plan of DEFAULT_PAID_PLANS) {
+    try {
+      await insertPaidPlan(admin, scope, plan);
+      created += 1;
+    } catch (error) {
+      // Nome já existe (semeadura concorrente ganhou a corrida, ou a
+      // filial já tinha um plano com o mesmo nome): pula sem duplicar.
+      if (error instanceof Error && error.message.includes("Já existe um plano ativo")) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  return created;
+}
+
+/** Semeadura best-effort nos salvamentos: nunca derruba o salvamento. */
+async function seedDefaultPaidPlansBestEffort(admin: any, scope: Scope): Promise<void> {
+  try {
+    await seedDefaultPaidPlans(admin, scope);
+  } catch (error) {
+    console.error("[caixa-extra] seedDefaultPaidPlans falhou:", error);
+  }
 }
 
 export const createPaidPlan = createServerFn({ method: "POST" })
@@ -1017,6 +1078,9 @@ export const setPaidMode = createServerFn({ method: "POST" })
       autoSchedule: data.autoSchedule,
       timezone: data.timezone,
     });
+    // Primeira ativação do modo na filial: nasce com os planos padrão
+    // (só quando ainda não há nenhum plano; best-effort).
+    await seedDefaultPaidPlansBestEffort(admin, scope);
     const config = toPublicConfig(row);
     if (!config) {
       throw new Error("Não foi possível atualizar o modo de cobrança.");
