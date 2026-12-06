@@ -555,6 +555,10 @@ describe("RB sem filial vinculada (empresa com matriz sem filial)", () => {
     expect(outcome.sessionSeconds).toBe(300);
     expect(admin._store.hotspot_access_grants).toHaveLength(1);
     expect(admin._store.hotspot_access_grants[0].grant_kind).toBe("pix_grace");
+    // A trigger guard_hotspot_grant_assignment exige alvo "company" quando
+    // a RB não tem filial: o grant é gravado da empresa, não da sede.
+    expect(admin._store.hotspot_access_grants[0].portal_target_kind).toBe("company");
+    expect(admin._store.hotspot_access_grants[0].portal_target_id).toBe(COMPANY_ID);
   });
 
   it("cortesia negada quando o passe é de filial que não é a sede", async () => {
@@ -590,6 +594,8 @@ describe("RB sem filial vinculada (empresa com matriz sem filial)", () => {
     expect(outcome.outcome).toBe("granted");
     if (outcome.outcome !== "granted") return;
     expect(admin._store.hotspot_access_grants[0].grant_kind).toBe("pix_paid");
+    expect(admin._store.hotspot_access_grants[0].portal_target_kind).toBe("company");
+    expect(admin._store.hotspot_access_grants[0].portal_target_id).toBe(COMPANY_ID);
   });
 
   it("resgate funciona para RB sem filial (sede)", async () => {

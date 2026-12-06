@@ -240,17 +240,30 @@ export async function issuePixAccessGrant(
   if (!mac) throw new Error("Não foi possível identificar o dispositivo no HotSpot.");
 
   const { data: device, error: deviceError } = await (admin as any).from("hotspot_devices").select("*").eq("id", input.deviceId).maybeSingle();
-  // RB sem filial vinculada: o passe é da filial sede — aceitar o alvo
-  // "branch" quando ele for a sede da empresa (a checagem continua negando
-  // qualquer outra filial). Sem sede, o comportamento é o de sempre.
-  const hqBranchId =
-    device && !device.branch_id
-      ? await getHeadquartersBranchId(admin, device.company_id)
-      : null;
+  // RB sem filial vinculada: o grant pago é da EMPRESA. A trigger
+  // guard_hotspot_grant_assignment e o validate_hotspot_assignment exigem
+  // alvo "company" quando branch_id é NULL — aceitar o alvo "branch" no JS
+  // não basta: o INSERT morre no banco com P0001 ("A RB não está liberada
+  // para este destino"). Só reescreve quando o passe é da filial sede; um
+  // passe de outra filial segue negado. O authorizePixGrant resolve a sede
+  // para o modo e a política.
+  let effectiveTarget = {
+    portal_target_id: input.portalTargetId,
+    portal_target_kind: input.portalTargetKind,
+  };
+  if (device && !device.branch_id && input.portalTargetKind === "branch") {
+    const hqBranchId = await getHeadquartersBranchId(admin, device.company_id);
+    if (hqBranchId && input.portalTargetId === hqBranchId) {
+      effectiveTarget = {
+        portal_target_id: device.company_id,
+        portal_target_kind: "company" as const,
+      };
+    }
+  }
   if (deviceError || !device || !grantMatchesAssignment(device, {
     device_id: input.deviceId, assignment_version: input.assignmentVersion, company_id: input.companyId,
-    portal_target_id: input.portalTargetId, portal_target_kind: input.portalTargetKind,
-  }, Date.now(), hqBranchId)) throw new Error("O vínculo da RB mudou ou não está liberado. Reconecte à rede.");
+    portal_target_id: effectiveTarget.portal_target_id, portal_target_kind: effectiveTarget.portal_target_kind,
+  })) throw new Error("O vínculo da RB mudou ou não está liberado. Reconecte à rede.");
   const safeLoginUrl = safeHotspotLoginUrl(input.loginUrl);
   if (!safeLoginUrl) throw new Error("Não foi possível confirmar o endereço local do HotSpot.");
 
@@ -290,8 +303,8 @@ export async function issuePixAccessGrant(
     device_id: input.deviceId,
     assignment_version: input.assignmentVersion,
     company_id: input.companyId,
-    portal_target_id: input.portalTargetId,
-    portal_target_kind: input.portalTargetKind,
+    portal_target_id: effectiveTarget.portal_target_id,
+    portal_target_kind: effectiveTarget.portal_target_kind,
     username,
     mac_address: mac,
     expires_at: expiresAt,
@@ -527,15 +540,24 @@ async function authorizePixGrant(
   },
   grantKind: "pix_grace" | "pix_paid",
 ) {
-  // Grants pagos só existem para filiais; qualquer outro alvo é negado.
-  if (grant.portal_target_kind !== "branch") return null;
+  // Grants pagos são de filial — ou da empresa, quando a RB não tem filial
+  // vinculada (o grant é gravado com alvo "company" por exigência da trigger
+  // guard_hotspot_grant_assignment). Nesse caso o modo e a política vêm da
+  // filial sede; qualquer outro alvo é negado.
+  if (grant.portal_target_kind !== "branch" && grant.portal_target_kind !== "company") return null;
   const marker = (grant.pending_checkin ?? {}) as {
     pass_id?: unknown;
     session_seconds?: unknown;
   };
   if (typeof marker.pass_id !== "string" || !marker.pass_id) return null;
 
-  const { mode } = await getBranchPixMode(admin, grant.portal_target_id);
+  const branchId =
+    grant.portal_target_kind === "branch"
+      ? grant.portal_target_id
+      : await getHeadquartersBranchId(admin, grant.company_id);
+  if (!branchId) return null;
+
+  const { mode } = await getBranchPixMode(admin, branchId);
   if (mode !== "pago") return null;
 
   const passRow = await findPixPassById(admin, marker.pass_id);
@@ -545,7 +567,7 @@ async function authorizePixGrant(
   const policy = await loadHotspotPolicy(
     admin,
     grant.company_id,
-    grant.portal_target_id,
+    branchId,
     "branch",
   );
   const reply = decidePixRadiusReply({
