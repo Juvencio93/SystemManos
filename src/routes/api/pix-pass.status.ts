@@ -63,21 +63,21 @@ export const Route = createFileRoute("/api/pix-pass/status")({
             return jsonError(PIX_PASS_LEIGO_ERRORS.passNotFound, 400);
           }
 
-          // "Já paguei" é uma ação deliberada do cliente: pula o rate limit
-          // do polling (o claim de 8 s continua protegendo o PSP).
+          // O rate limit do polling vale SEMPRE — force=1 ("Já paguei")
+          // só pula a espera mínima de 10 s (Fase 3, item 14 — B1):
+          // antes ele pulava o limite inteiro e o polling podia rodar
+          // sem teto (o claim de 8 s continua protegendo o PSP).
           const force = url.searchParams.get("force") === "1";
-          if (!force) {
-            const allowed = await consumePixRateLimit(
-              admin,
-              pixStatusRateLimitBucket(txid),
-              PIX_PASS_STATUS_LIMIT,
-              PIX_PASS_STATUS_WINDOW_SECONDS,
-            );
-            if (!allowed) {
-              return jsonError(PIX_PASS_LEIGO_ERRORS.pollTooFast, 429, {
-                "Retry-After": "2",
-              });
-            }
+          const allowed = await consumePixRateLimit(
+            admin,
+            pixStatusRateLimitBucket(txid),
+            PIX_PASS_STATUS_LIMIT,
+            PIX_PASS_STATUS_WINDOW_SECONDS,
+          );
+          if (!allowed) {
+            return jsonError(PIX_PASS_LEIGO_ERRORS.pollTooFast, 429, {
+              "Retry-After": "2",
+            });
           }
 
           let pass = await findPixPassByTxid(admin, txid);
@@ -90,7 +90,7 @@ export const Route = createFileRoute("/api/pix-pass/status")({
           if (pass.status === "pending" && pass.psp_payment_id) {
             const ageSeconds = (Date.now() - Date.parse(pass.created_at)) / 1000;
             if (force || ageSeconds >= PIX_PASS_POLL_MIN_AGE_SECONDS) {
-              const outcome = await verifyAndSettlePixPass(admin, pass);
+              const outcome = await verifyAndSettlePixPass(admin, pass, { source: "polling" });
               if (outcome.outcome === "applied" || outcome.outcome === "duplicate") {
                 // Recarrega para devolver o estado fresco (tempo restante,
                 // código de resgate) — a baixa pode ter vindo do polling

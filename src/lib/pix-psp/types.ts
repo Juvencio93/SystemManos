@@ -48,6 +48,13 @@ export interface PixPaymentCheck {
   amountCents: number | null;
   txid: string | null;
   /**
+   * Hora do pagamento no PSP (ISO), quando a API a devolve. O motor
+   * grava como `paid_at` na baixa (Fase 3, item 16 — B11): sem ela, a
+   * venda cai no dia da baixa, não no dia do pagamento. Adapters que
+   * não devolvem a hora deixam null e o motor usa a hora da baixa.
+   */
+  paidAt?: string | null;
+  /**
    * Chave PIX de destino da cobrança, quando a API do PSP a devolve.
    * O motor confere contra a chave da filial antes de dar baixa
    * (trava 2); adapters que não devolvem a chave deixam null e o

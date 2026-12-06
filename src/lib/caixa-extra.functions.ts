@@ -48,6 +48,7 @@ import { getBranchDisplayName, getCompanyDisplayName } from "@/lib/name-utils";
 import { getPixPspAdapter, pixPassWebhookUrl, type PixPspProvider } from "@/lib/pix-psp";
 import { DEFAULT_PAID_PLANS } from "@/lib/pix-default-plans";
 import {
+  assertPlanAmountForBranch,
   findPixPassByTxid,
   isValidPixTxid,
   verifyAndSettlePixPass,
@@ -1057,6 +1058,11 @@ export const createPaidPlan = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const admin = supabaseAdmin as any;
 
+    // Mínimo do PSP ativo (Fase 3, item 19 — M11): dentro do handler
+    // (server-only), não no insertPaidPlan — função comum do
+    // .functions.ts não pode usar import .server (quebra o build).
+    await assertPlanAmountForBranch(admin, scope.branchId, data.amountCents);
+
     const row = await insertPaidPlan(admin, scope, data);
     return { success: true, plan: toPublicPlan(row) };
   });
@@ -1075,6 +1081,7 @@ export const updatePaidPlan = createServerFn({ method: "POST" })
     if (!plan) throw new Error("Plano não encontrado.");
 
     assertNoActivePlanWithName(await findActivePlanByName(admin, scope, data.name, data.planId));
+    await assertPlanAmountForBranch(admin, scope.branchId, data.amountCents);
 
     const { data: updated, error } = await admin
       .from("wifi_paid_plans")
@@ -1535,6 +1542,26 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
             .in("pass_id", passIds)
         : Promise.resolve({ data: [], error: null }),
     ]);
+
+    // Estornos (Fase 3, item 16 — B11): linha própria no relatório — o
+    // passe estornado some da receita, mas o rastro fica visível.
+    const { data: refundedPasses } = await admin
+      .from("wifi_paid_passes")
+      .select("id, plan_id, amount_cents, refunded_at")
+      .eq("branch_id", data.branchId)
+      .eq("status", "refunded")
+      .gte("refunded_at", new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString())
+      .order("refunded_at", { ascending: false })
+      .limit(100);
+    const refundPlanIds = [
+      ...new Set(
+        (((refundedPasses as { plan_id: string | null }[] | null) ?? []).map((pass) => pass.plan_id).filter(Boolean) as string[]),
+      ),
+    ].filter((planId) => !planIds.includes(planId));
+    const refundPlansResult =
+      refundPlanIds.length > 0
+        ? await admin.from("wifi_paid_plans").select("id, name").in("id", refundPlanIds)
+        : { data: [], error: null };
     // Sem a tabela de planos, a venda aparece sem nome — o relatório segue.
     // Sem a tabela de cobranças, não há o que somar: relatório zerado.
     if (chargesResult.error) {
@@ -1553,6 +1580,9 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
         plan.name,
       ]) as [string, string][]),
     );
+    for (const plan of ((refundPlansResult.data as { id: string; name: string }[] | null) ?? [])) {
+      planNameById.set(plan.id, plan.name);
+    }
 
     const report = summarizeCaixaExtraSalesReport({
       charges: (
@@ -1568,6 +1598,12 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
         paidAt: pass.paid_at,
         rescueCode: pass.rescue_code ?? null,
       })),
+      refunds: (((refundedPasses as { id: string; plan_id: string | null; amount_cents: number | null; refunded_at: string | null }[] | null) ?? []).map((pass) => ({
+        refundedAt: pass.refunded_at ?? new Date().toISOString(),
+        planName: pass.plan_id ? (planNameById.get(pass.plan_id) ?? null) : null,
+        amountCents: pass.amount_cents ?? 0,
+        passId: pass.id,
+      }))),
       timezone,
     });
     return { report, timezone };
@@ -1700,7 +1736,7 @@ export const checkPixPassPayment = createServerFn({ method: "POST" })
     }
     if (pass.status !== "pending") return notFound;
 
-    const outcome = await verifyAndSettlePixPass(admin, pass);
+    const outcome = await verifyAndSettlePixPass(admin, pass, { source: "manual" });
     if (outcome.outcome === "applied" || outcome.outcome === "duplicate") {
       const fresh = await findPixPassByTxid(admin, data.txid);
       if (fresh) pass = fresh;

@@ -31,9 +31,19 @@ export type CaixaExtraReportPass = {
   rescueCode?: string | null;
 };
 
+export type CaixaExtraReportRefund = {
+  /** Hora do estorno (refunded_at do passe). */
+  refundedAt: string;
+  planName: string | null;
+  amountCents: number;
+  passId: string | null;
+};
+
 export type CaixaExtraReportInput = {
   charges: CaixaExtraReportCharge[];
   passes: CaixaExtraReportPass[];
+  /** Estornos dos últimos 31 dias (Fase 3, item 16 — B11). */
+  refunds?: CaixaExtraReportRefund[];
   now?: Date;
   timezone?: string;
 };
@@ -75,6 +85,12 @@ export type CaixaExtraReport = {
   dailySeries: CaixaExtraReportDay[];
   hourlySeries: CaixaExtraReportHour[];
   recentSales: CaixaExtraReportSale[];
+  /** Estornos dos últimos 30 dias (Fase 3, item 16 — B11): não entram
+   * na receita — o passe estornado já sai da lista de pagos, então a
+   * receita nunca conta o estorno. A lista é só o rastro visível. */
+  refunds30d: number;
+  refunds30dCents: number;
+  recentRefunds: CaixaExtraReportRefund[];
 };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -278,6 +294,22 @@ export function summarizeCaixaExtraSalesReport(input: CaixaExtraReportInput): Ca
       passId: sale.passId,
     }));
 
+  // Estornos (Fase 3, item 16 — B11): só o rastro — a receita e as
+  // contagens de vendas nunca incluem o passe estornado.
+  const refunds = (input.refunds ?? [])
+    .map((refund) => ({ ...refund, timeMs: parsePaidAt(refund.refundedAt) }))
+    .filter((refund): refund is typeof refund & { timeMs: number } => refund.timeMs !== null);
+  const refunds30d = refunds.filter((refund) => refund.timeMs >= window30d && refund.timeMs <= now.getTime());
+  const recentRefunds: CaixaExtraReportRefund[] = [...refunds]
+    .sort((a, b) => b.timeMs - a.timeMs)
+    .slice(0, 10)
+    .map((refund) => ({
+      refundedAt: new Date(refund.timeMs).toISOString(),
+      planName: refund.planName,
+      amountCents: refund.amountCents,
+      passId: refund.passId,
+    }));
+
   return {
     revenueTodayCents: sum(todaySales),
     salesToday: todaySales.length,
@@ -291,5 +323,8 @@ export function summarizeCaixaExtraSalesReport(input: CaixaExtraReportInput): Ca
     dailySeries,
     hourlySeries,
     recentSales,
+    refunds30d: refunds30d.length,
+    refunds30dCents: refunds30d.reduce((total, refund) => total + refund.amountCents, 0),
+    recentRefunds,
   };
 }

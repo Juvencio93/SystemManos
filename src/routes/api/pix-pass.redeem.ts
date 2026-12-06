@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { PIX_PASS_LEIGO_ERRORS } from "@/lib/pix-pass.server";
+import { getPixClientIp, PIX_PASS_LEIGO_ERRORS } from "@/lib/pix-pass.server";
 import { PIX_GRANT_LEIGO_ERRORS, redeemPixPass } from "@/lib/pix-grant.server";
 
 const redeemBodySchema = z.object({
@@ -32,7 +32,8 @@ function jsonOk(body: unknown) {
  *
  * A busca é SEMPRE filtrada por branch_id + status paid + não expirado.
  * Rate-limit: 5 tentativas/10 min por MAC e máx. 30 falhas/10 min por
- * filial — acima disso, o resgate da filial é bloqueado por 15 min.
+ * IP na filial — acima disso, o resgate daquele IP é bloqueado por 15
+ * min (Fase 3, item 15 — M3; antes travava a filial inteira).
  *
  * Corpo: { branchId, code, macAddress, handoff? }. Sem handoff (fora do
  * portal cativo), a transferência já vale e o visitante reconecta ao
@@ -64,6 +65,7 @@ export const Route = createFileRoute("/api/pix-pass/redeem")({
             code: parsed.data.code,
             macAddress: parsed.data.macAddress,
             handoffId: parsed.data.handoff ?? null,
+            clientIp: getPixClientIp(request),
           });
 
           if (outcome.outcome === "denied") {

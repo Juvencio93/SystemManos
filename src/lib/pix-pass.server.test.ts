@@ -21,9 +21,12 @@ import {
   getPixClientIp,
   isValidPixTxid,
   normalizePixMac,
+  pixCreateBranchRateLimitBucket,
   pixCreateRateLimitBucket,
+  pixGrantRateLimitBucket,
   pixRedeemRateLimitBucket,
   pixStatusRateLimitBucket,
+  pixWebhookRateLimitBucket,
   resolvePaidPassBandwidth,
   toPublicPixPassStatus,
   verifyAndRefundPixPass,
@@ -174,6 +177,7 @@ function pendingPass(overrides: Partial<PixPassRow> = {}): PixPassRow {
     expires_at: null,
     qr_expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     refunded_at: null,
+    settled_by: null,
     created_at: new Date(Date.now() - 60_000).toISOString(),
     ...overrides,
   };
@@ -265,10 +269,16 @@ describe("normalizePixMac / getPixClientIp / baldes de rate limit", () => {
     expect(getPixClientIp(forwarded)).toBe("198.51.100.2");
   });
 
-  it("separa os baldes por IP+MAC, por txid e por MAC (resgate)", () => {
-    expect(pixCreateRateLimitBucket("1.2.3.4", "AA:BB:CC:DD:EE:FF")).toBe(
-      "pix_pass_create:1.2.3.4:AA:BB:CC:DD:EE:FF",
+  it("separa os baldes por IP (create), por filial, por txid e por MAC (resgate)", () => {
+    // Fase 3, item 14 (M1): o balde do create é por IP — o MAC gira e
+    // não pode abrir balde novo.
+    expect(pixCreateRateLimitBucket("1.2.3.4")).toBe("pix_pass_create:1.2.3.4");
+    expect(pixCreateBranchRateLimitBucket(BRANCH_ID)).toBe(
+      `pix_pass_create:branch:${BRANCH_ID}`,
     );
+    expect(pixGrantRateLimitBucket("grace", "1.2.3.4")).toBe("pix_pass_grant_grace:1.2.3.4");
+    expect(pixGrantRateLimitBucket("paid", "1.2.3.4")).toBe("pix_pass_grant_paid:1.2.3.4");
+    expect(pixWebhookRateLimitBucket("1.2.3.4")).toBe("pix_pass_webhook:1.2.3.4");
     expect(pixStatusRateLimitBucket(TXID)).toBe(`pix_pass_status:${TXID}`);
     expect(pixRedeemRateLimitBucket("AA:BB:CC:DD:EE:FF")).toBe("pix_pass_redeem:AA:BB:CC:DD:EE:FF");
   });
@@ -410,7 +420,78 @@ describe("verifyAndSettlePixPass", () => {
       p_txid: TXID,
       p_psp_payment_id: "pay_123",
       p_amount_cents: 500,
+      p_paid_at: null,
+      p_settled_by: null,
     });
+  });
+
+  it("Fase 3 (B11): a hora do pagamento do PSP vai para a baixa (p_paid_at)", async () => {
+    const pass = pendingPass({ psp_provider: "lynxpix", psp_payment_id: "chg_123", amount_cents: 400 });
+    const admin = makeFakeAdmin({
+      passes: [pass],
+      configs: [activeConfig({ psp_provider: "lynxpix" })],
+      rpcHandlers: {
+        claim_pix_pass_psp_sync: () => true,
+        settle_pix_pass: () => ({
+          result: "applied",
+          expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        }),
+        refund_pix_pass: () => ({ result: "applied" }),
+      },
+    });
+    mockFetchJson({
+      data: {
+        id: "chg_123",
+        status: "PAID",
+        amount: 400,
+        paidAt: "2026-12-05T12:01:00.000Z",
+      },
+      error: null,
+    });
+    const outcome = await verifyAndSettlePixPass(admin, pass);
+    expect(outcome.outcome).toBe("applied");
+    expect(admin.rpcCalls[1]?.args).toEqual({
+      p_txid: TXID,
+      p_psp_payment_id: "chg_123",
+      p_amount_cents: 400,
+      p_paid_at: "2026-12-05T12:01:00.000Z",
+      p_settled_by: null,
+    });
+  });
+
+  it("Fase 3 (M12): a origem da baixa vai para a RPC (p_settled_by)", async () => {
+    const pass = pendingPass();
+    const admin = verifyingAdmin(pass);
+    mockFetchJson({
+      id: "pay_123",
+      status: "RECEIVED",
+      value: 5.0,
+      externalReference: TXID,
+    });
+    const outcome = await verifyAndSettlePixPass(admin, pass, { source: "cron" });
+    expect(outcome.outcome).toBe("applied");
+    expect(admin.rpcCalls[1]?.args).toEqual({
+      p_txid: TXID,
+      p_psp_payment_id: "pay_123",
+      p_amount_cents: 500,
+      p_paid_at: null,
+      p_settled_by: "cron",
+    });
+  });
+
+  it("Fase 3 (M10): PSP lento na reconexão desiste em 5 s sem travar (psp_timeout)", async () => {
+    const pass = pendingPass();
+    const admin = verifyingAdmin(pass);
+    // O fetch nunca resolve rápido: responde só depois de 500 ms.
+    const fetchMock = vi.fn(
+      async () => new Promise((resolve) => setTimeout(() => resolve({ ok: true, status: 200, json: async () => ({ status: "RECEIVED", value: 5.0 }) }), 500)),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const outcome = await verifyAndSettlePixPass(admin, pass, {
+      source: "reconnect",
+      verifyTimeoutMs: 10,
+    });
+    expect(outcome).toEqual({ outcome: "not_verified", reason: "psp_timeout" });
   });
 
   it("webhook + polling simultâneos: quem perde o claim não consulta o PSP", async () => {

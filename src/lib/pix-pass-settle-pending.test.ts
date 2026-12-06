@@ -1,8 +1,9 @@
 /**
- * Caixa Extra — confirmação automática (PR #267) e Fase 1 (A4/A5).
+ * Caixa Extra — confirmação automática (PR #267), Fase 1 (A4/A5) e
+ * Fase 3, item 17 (M5/M6/M7/M10/M12).
  *
  * Cobre `settlePendingPixPasses`: a passada do cron confere os passes
- * `pending` criados há no máximo 24 h (lote de 20), dá baixa nos pagos,
+ * `pending` criados há no máximo 24 h (lote de 5), dá baixa nos pagos,
  * ignora os ainda não pagos e não trava quando um passe falha; re-confere
  * os passes `paid` recentes para detectar estorno; e expira o pendente
  * com QR morto há mais de 2 h que o PSP confirmou não pago (sweep).
@@ -14,6 +15,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   findRecentPendingPixPassForMac,
+  findRecentPendingPixPassesForMac,
   settlePendingPixPasses,
   type PixPassRow,
   type SettlePixPassOutcome,
@@ -48,6 +50,7 @@ function passRow(overrides: Partial<PixPassRow> = {}): PixPassRow {
     paid_at: null,
     expires_at: null,
     refunded_at: null,
+    settled_by: null,
     created_at: "2026-12-06T10:49:17.000Z",
     ...overrides,
   };
@@ -154,7 +157,9 @@ describe("findRecentPendingPixPassForMac", () => {
           },
           order: () => query,
           limit: () => query,
-          maybeSingle: async () => ({ data: recent, error: null }),
+          then(resolve: (value: { data: unknown; error: unknown }) => unknown) {
+            return Promise.resolve({ data: [recent], error: null }).then(resolve);
+          },
         };
         return query;
       },
@@ -169,6 +174,40 @@ describe("findRecentPendingPixPassForMac", () => {
     // Janela de 2 h: criado às 10:49, consulta às 10:50 → since = 08:50.
     expect(calls).toContainEqual(["created_at", "2026-12-06T08:50:00.000Z"]);
     expect(calls).toContainEqual(["status", "pending"]);
+  });
+});
+
+describe("findRecentPendingPixPassesForMac (Fase 3 — M5)", () => {
+  it("devolve todos os pendentes recentes do MAC (a reconexão verifica cada um)", async () => {
+    const rows = [
+      passRow({ id: "pass-new", txid: "MT00ABCDEF1234567890ABCDEF21" }),
+      passRow({ id: "pass-old", txid: "MT00ABCDEF1234567890ABCDEF20" }),
+    ];
+    const admin = {
+      from(table: string) {
+        if (table !== "wifi_paid_passes") throw new Error(`unexpected table ${table}`);
+        const query = {
+          select: () => query,
+          eq: () => query,
+          gte: () => query,
+          order: () => query,
+          limit: () => query,
+          then(resolve: (value: { data: unknown; error: unknown }) => unknown) {
+            return Promise.resolve({ data: rows, error: null }).then(resolve);
+          },
+        };
+        return query;
+      },
+    };
+    const found = await findRecentPendingPixPassesForMac(
+      admin as never,
+      "branch-1",
+      "AA:BB:CC:DD:EE:FF",
+      new Date("2026-12-06T10:50:00.000Z"),
+    );
+    expect(found.map((pass) => pass.id)).toEqual(["pass-new", "pass-old"]);
+    // O singular continua sendo o mais novo (compatível com quem já usava).
+    expect(found[0]?.id).toBe("pass-new");
   });
 });
 
@@ -192,6 +231,7 @@ describe("settlePendingPixPasses", () => {
       stillPending: 1,
       expired: 0,
       errors: 0,
+      stillPendingDetails: [{ txid: "MT00ABCDEF1234567890ABCDEF22", reason: "not_paid" }],
     });
     expect(verify).toHaveBeenCalledTimes(2);
   });
@@ -228,6 +268,7 @@ describe("settlePendingPixPasses", () => {
       stillPending: 1,
       expired: 0,
       errors: 1,
+      stillPendingDetails: [{ txid: "MT00ABCDEF1234567890ABCDEF55", reason: "error" }],
     });
   });
 
@@ -242,8 +283,22 @@ describe("settlePendingPixPasses", () => {
       stillPending: 0,
       expired: 0,
       errors: 0,
+      stillPendingDetails: [],
     });
     expect(verify).not.toHaveBeenCalled();
+  });
+
+  it("Fase 3 (M6): o lote padrão é 5 por passada — 7 pendentes, só 5 verificados", async () => {
+    const admin = makeFakeAdmin(
+      Array.from({ length: 7 }, (_, i) =>
+        passRow({ id: `pass-${i}`, txid: `MT00ABCDEF1234567890ABCDE${i}` }),
+      ),
+    );
+    const verify = vi.fn(async () => ({ outcome: "applied", expiresAt: null }) as SettlePixPassOutcome);
+    const summary = await settlePendingPixPasses(admin as never, { verify: verify as never });
+    expect(summary.checked).toBe(5);
+    expect(summary.settled).toBe(5);
+    expect(verify).toHaveBeenCalledTimes(5);
   });
 });
 
@@ -307,6 +362,7 @@ describe("settlePendingPixPasses — Fase 1 (A4/A5)", () => {
       stillPending: 0,
       expired: 0,
       errors: 0,
+      stillPendingDetails: [],
     });
   });
 
@@ -336,6 +392,7 @@ describe("settlePendingPixPasses — Fase 1 (A4/A5)", () => {
       stillPending: 0,
       expired: 0,
       errors: 0,
+      stillPendingDetails: [],
     });
   });
 

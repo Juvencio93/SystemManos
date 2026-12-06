@@ -22,9 +22,10 @@ import { getPortalPixMode, assertFreePortalMode, type PaidModeSource } from "@/l
 import { nextFreeAt as computeNextFreeAt } from "@/lib/pix-paid-mode";
 import {
   findActivePixPassForMac,
-  findRecentPendingPixPassForMac,
+  findRecentPendingPixPassesForMac,
   verifyAndSettlePixPass,
   normalizePixMac,
+  PIX_PASS_RECONNECT_VERIFY_TIMEOUT_MS,
   type PixPassRow,
 } from "@/lib/pix-pass.server";
 import { loadPixHandoff, type PixHandoffRow } from "@/lib/pix-grant.server";
@@ -210,15 +211,24 @@ async function getPaidPortalData(
       // Confirmação automática (PR #267): sem passe pago, pode haver um
       // passe pendente que já foi pago no banco — a página do portal
       // morreu quando a cortesia deu internet e nunca confirmou. O
-      // servidor verifica esse passe na API do PSP AGORA, na carga do
-      // portal, e dá baixa se pago (claim de 8 s; idempotente). Se o PSP
-      // falhar, o portal segue normal mostrando os planos — nada trava.
+      // servidor verifica os pendentes recentes do MAC na API do PSP
+      // AGORA, na carga do portal, e dá baixa se pago (claim de 30 s;
+      // idempotente). Fase 3, item 17 (M5): verifica TODOS os pendentes
+      // recentes, não só o mais novo — quem pagou o QR antigo e gerou
+      // outro depois liberava só pelo cron. (M10): timeout curto de 5 s
+      // — PSP lento não trava o carregamento do portal; o cron e o
+      // polling confirmam depois. Se o PSP falhar, o portal segue normal
+      // mostrando os planos — nada trava.
       try {
-        const pending = await findRecentPendingPixPassForMac(admin, branchId, mac, now);
-        if (pending) {
-          const outcome = await verifyAndSettlePixPass(admin, pending);
+        const pendings = await findRecentPendingPixPassesForMac(admin, branchId, mac, now);
+        for (const pending of pendings) {
+          const outcome = await verifyAndSettlePixPass(admin, pending, {
+            source: "reconnect",
+            verifyTimeoutMs: PIX_PASS_RECONNECT_VERIFY_TIMEOUT_MS,
+          });
           if (outcome.outcome === "applied" || outcome.outcome === "duplicate") {
             pass = await findActivePixPassForMac(admin, branchId, mac, now);
+            break;
           }
         }
       } catch (error) {

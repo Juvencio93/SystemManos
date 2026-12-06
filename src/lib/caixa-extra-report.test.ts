@@ -180,4 +180,58 @@ describe("summarizeCaixaExtraSalesReport", () => {
     // pela receita maior.
     expect(report.peakHour).toEqual({ hour: 15, sales: 1, revenueCents: 1000 });
   });
+
+  it("Fase 3 (B11): estornos aparecem como linha própria e não entram na receita", () => {
+    const report = summarizeCaixaExtraSalesReport({
+      now: NOW,
+      timezone: "America/Sao_Paulo",
+      passes: [
+        { id: "pass-1", planName: "Help-Me!", paidAt: "2026-12-06T02:57:00.000Z" },
+      ],
+      charges: [
+        { passId: "pass-1", amountCents: 400, paidAt: "2026-12-06T02:57:00.000Z" },
+      ],
+      refunds: [
+        {
+          refundedAt: "2026-12-05T20:00:00.000Z",
+          planName: "Xii Vai Demorar.",
+          amountCents: 600,
+          passId: "pass-9",
+        },
+        {
+          refundedAt: "2026-10-01T12:00:00.000Z",
+          planName: "Help-Me!",
+          amountCents: 400,
+          passId: "pass-8",
+        },
+      ],
+    });
+    // A receita e as vendas só contam o passe pago — o estorno não entra.
+    expect(report.revenue30dCents).toBe(400);
+    expect(report.sales30d).toBe(1);
+    // Só o estorno dos últimos 30 dias conta (o de 01/10 fica fora das
+    // contagens, mas aparece na lista — igual às últimas vendas).
+    expect(report.refunds30d).toBe(1);
+    expect(report.refunds30dCents).toBe(600);
+    expect(report.recentRefunds).toHaveLength(2);
+    expect(report.recentRefunds[0]).toEqual({
+      refundedAt: "2026-12-05T20:00:00.000Z",
+      planName: "Xii Vai Demorar.",
+      amountCents: 600,
+      passId: "pass-9",
+    });
+    expect(report.recentRefunds[1]?.refundedAt).toBe("2026-10-01T12:00:00.000Z");
+  });
+
+  it("sem refunds, o relatório traz a lista vazia (compatível com chamadas antigas)", () => {
+    const report = summarizeCaixaExtraSalesReport({
+      now: NOW,
+      timezone: "America/Sao_Paulo",
+      passes: [],
+      charges: [],
+    });
+    expect(report.refunds30d).toBe(0);
+    expect(report.refunds30dCents).toBe(0);
+    expect(report.recentRefunds).toEqual([]);
+  });
 });

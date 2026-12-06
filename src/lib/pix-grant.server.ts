@@ -382,6 +382,12 @@ export async function grantPixGrace(
   // propósito: a recompra do mesmo dia não pode ficar bloqueada 24h por
   // duas tentativas sem pagar — o freio de abuso real é o circuit breaker
   // por filial + o backoff (camada 2).
+  // LIMITAÇÃO CONHECIDA (auditoria Fase 3, item 18 — B7): a contagem
+  // (countUnpaidGracesForMac) e a emissão (issuePixAccessGrant) são duas
+  // chamadas separadas — dois cliques simultâneos podem furar o 3/1h.
+  // Fechar isso exige RPC atômica (check-and-increment em transação);
+  // o impacto é só cortesia extra de 3 min, sem dinheiro envolvido, por
+  // isso fica fora da Fase 3 — registrado aqui para não parecer esquecido.
   const sinceGraceWindow = new Date(
     now.getTime() - PIX_GRACE_LIMIT_WINDOW_MINUTES * 60 * 1000,
   ).toISOString();
@@ -524,20 +530,22 @@ export type PixRedeemOutcome =
     }
   | { outcome: "denied"; reason: string; message: string };
 
-function pixRedeemBranchBucket(branchId: string): string {
-  return `pix_redeem_branch_failures:${branchId}`;
+export function pixRedeemBranchBucket(branchId: string, ip: string): string {
+  return `pix_redeem_branch_failures:${branchId}:${ip}`;
 }
 
 export async function getPixRedeemBranchBlock(
   admin: any,
   branchId: string,
+  ip: string,
   now: Date = new Date(),
 ): Promise<{ blockedUntil: string; failedAttempts: number } | null> {
   try {
     const { data, error } = await admin
       .from("wifi_pix_redeem_blocks")
-      .select("branch_id, blocked_until, failed_attempts")
+      .select("branch_id, ip_address, blocked_until, failed_attempts")
       .eq("branch_id", branchId)
+      .eq("ip_address", ip)
       .maybeSingle();
     if (error || !data) return null;
     if (Date.parse((data as { blocked_until: string }).blocked_until) <= now.getTime()) {
@@ -556,6 +564,7 @@ export async function getPixRedeemBranchBlock(
 async function blockPixRedeemBranch(
   admin: any,
   branchId: string,
+  ip: string,
   failedAttempts: number,
   now: Date = new Date(),
 ): Promise<void> {
@@ -566,11 +575,12 @@ async function blockPixRedeemBranch(
     await admin.from("wifi_pix_redeem_blocks").upsert(
       {
         branch_id: branchId,
+        ip_address: ip,
         blocked_until: blockedUntil,
         failed_attempts: failedAttempts,
         updated_at: now.toISOString(),
       },
-      { onConflict: "branch_id" },
+      { onConflict: "branch_id,ip_address" },
     );
   } catch (error) {
     console.error("[pix-redeem] block write error:", error);
@@ -579,7 +589,13 @@ async function blockPixRedeemBranch(
 
 export async function redeemPixPass(
   admin: any,
-  input: { branchId: string; code: string; macAddress: string; handoffId?: string | null },
+  input: {
+    branchId: string;
+    code: string;
+    macAddress: string;
+    handoffId?: string | null;
+    clientIp?: string | null;
+  },
   now: Date = new Date(),
 ): Promise<PixRedeemOutcome> {
   const code = normalizeRescueCode(input.code);
@@ -591,8 +607,12 @@ export async function redeemPixPass(
     return { outcome: "denied", reason: "unknown_device", message: PIX_GRANT_LEIGO_ERRORS.unknownDevice };
   }
 
-  // Bloqueio por filial (30 falhas/10 min → 15 min sem resgate).
-  const block = await getPixRedeemBranchBlock(admin, input.branchId, now);
+  // Bloqueio por (filial + IP) — 30 falhas/10 min → 15 min sem resgate
+  // PARA ESSE IP (Fase 3, item 15 — M3). Antes o bloqueio era da filial
+  // inteira: 30 erros de um estranho travavam o resgate legítimo de
+  // todos os clientes. Sem IP (chamada interna), cai em "unknown".
+  const clientIp = input.clientIp ?? "unknown";
+  const block = await getPixRedeemBranchBlock(admin, input.branchId, clientIp, now);
   if (block) {
     return { outcome: "denied", reason: "branch_blocked", message: PIX_GRANT_LEIGO_ERRORS.redeemBlockedBranch };
   }
@@ -622,15 +642,16 @@ export async function redeemPixPass(
   const pass = (passError ? null : passData) as PixPassRow | null;
 
   if (!pass) {
-    // Falha conta no balde da filial; ao estourar, bloqueia por 15 min.
+    // Falha conta no balde da (filial + IP); ao estourar, bloqueia por
+    // 15 min SÓ esse IP na filial (Fase 3, item 15 — M3).
     const branchAllowed = await consumePixRateLimit(
       admin,
-      pixRedeemBranchBucket(input.branchId),
+      pixRedeemBranchBucket(input.branchId, clientIp),
       PIX_REDEEM_BRANCH_FAILURE_LIMIT,
       PIX_REDEEM_BRANCH_FAILURE_WINDOW_SECONDS,
     );
     if (!branchAllowed) {
-      await blockPixRedeemBranch(admin, input.branchId, PIX_REDEEM_BRANCH_FAILURE_LIMIT, now);
+      await blockPixRedeemBranch(admin, input.branchId, clientIp, PIX_REDEEM_BRANCH_FAILURE_LIMIT, now);
       return { outcome: "denied", reason: "branch_blocked", message: PIX_GRANT_LEIGO_ERRORS.redeemBlockedBranch };
     }
     return { outcome: "denied", reason: "not_found", message: PIX_GRANT_LEIGO_ERRORS.redeemNotFound };

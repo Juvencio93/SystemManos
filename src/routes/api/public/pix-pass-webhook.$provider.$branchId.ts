@@ -2,13 +2,19 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { decryptSecret, storedSecretMatches } from "@/lib/crypto.server";
 import {
+  consumePixRateLimit,
   findBranchPixConfig,
   findPixPassByPspPaymentId,
   findPixPassByTxid,
+  getPixClientIp,
   logPixWebhookEvent,
+  pixWebhookRateLimitBucket,
   updatePixWebhookEventResult,
   verifyAndRefundPixPass,
   verifyAndSettlePixPass,
+  PIX_WEBHOOK_LIMIT,
+  PIX_WEBHOOK_MAX_BODY_BYTES,
+  PIX_WEBHOOK_WINDOW_SECONDS,
 } from "@/lib/pix-pass.server";
 import { getPixPspAdapter, isPixPspProvider, verifyLynxWebhookSignature } from "@/lib/pix-psp";
 
@@ -76,11 +82,37 @@ export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$br
             return textResponse("Configuração de recebimento não encontrada.", 404);
           }
 
+          // Rate limit por IP (Fase 3, item 14 — M2): a rota é pública e
+          // o webhook do MP / LynxPix-sem-segredo não autentica — sem
+          // teto, um flood enche a tabela de log e dispara consultas
+          // ao PSP. 30/min por IP dá folga para retentativas do PSP.
+          const clientIp = getPixClientIp(request);
+          const webhookAllowed = await consumePixRateLimit(
+            admin,
+            pixWebhookRateLimitBucket(clientIp),
+            PIX_WEBHOOK_LIMIT,
+            PIX_WEBHOOK_WINDOW_SECONDS,
+          );
+          if (!webhookAllowed) {
+            return textResponse("Muitas requisições.", 429);
+          }
+
+          // Teto de tamanho do corpo (Fase 3, item 14 — M2): sem ele,
+          // cada POST forjado vira um INSERT com o payload completo
+          // na tabela de log. Checa o header antes de ler o corpo.
+          const contentLength = Number(request.headers.get("content-length") ?? "0");
+          if (Number.isFinite(contentLength) && contentLength > PIX_WEBHOOK_MAX_BODY_BYTES) {
+            return textResponse("Payload muito grande.", 413);
+          }
+
           // Corpo cru primeiro (o HMAC da LynxPix cobre os bytes exatos).
           let rawText: string;
           let rawBody: unknown;
           try {
             rawText = await request.text();
+            if (rawText.length > PIX_WEBHOOK_MAX_BODY_BYTES) {
+              return textResponse("Payload muito grande.", 413);
+            }
             rawBody = JSON.parse(rawText) as unknown;
           } catch {
             return textResponse("Payload inválido.", 400);
@@ -112,13 +144,16 @@ export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$br
                 secret: webhookSecret,
               });
               if (!signatureValid) {
+                // Fase 3, item 14 (M2): requisição não autorizada NÃO
+                // persiste o payload — só metadados (o flood encheria
+                // a tabela com o corpo forjado).
                 await logPixWebhookEvent(admin, {
                   provider,
                   branchId,
                   eventType: "unauthorized",
                   pspPaymentId: null,
                   txid: null,
-                  payload: rawBody,
+                  payload: null,
                   signatureValid: false,
                 });
                 return textResponse("Assinatura inválida.", 401);
@@ -132,13 +167,15 @@ export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$br
             const headerToken = request.headers.get("asaas-access-token");
             signatureValid = storedSecretMatches(config.webhook_token_encrypted, headerToken);
             if (!signatureValid) {
+              // Fase 3, item 14 (M2): requisição não autorizada NÃO
+              // persiste o payload — só metadados.
               await logPixWebhookEvent(admin, {
                 provider,
                 branchId,
                 eventType: "unauthorized",
                 pspPaymentId: null,
                 txid: null,
-                payload: rawBody,
+                payload: null,
                 signatureValid: false,
               });
               return textResponse("Token inválido.", 401);
@@ -198,7 +235,7 @@ export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$br
                     ? "error"
                     : "ignored";
           } else {
-            const settled = await verifyAndSettlePixPass(admin, pass);
+            const settled = await verifyAndSettlePixPass(admin, pass, { source: "webhook" });
             result =
               settled.outcome === "applied" || settled.outcome === "refunded"
                 ? "applied"
