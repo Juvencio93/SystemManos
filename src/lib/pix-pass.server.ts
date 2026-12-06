@@ -263,6 +263,33 @@ export async function findActivePixPassForMac(
   return data as PixPassRow;
 }
 
+/**
+ * Passe pendente recente de um MAC na filial (PR #267): o mais recente
+ * criado há no máximo 2 h — mesma janela da passada do cron. Serve à
+ * confirmação na reconexão: ao abrir o portal, o servidor verifica esse
+ * passe na API do PSP e dá baixa se já foi pago.
+ */
+export async function findRecentPendingPixPassForMac(
+  admin: any,
+  branchId: string,
+  mac: string,
+  now: Date = new Date(),
+): Promise<PixPassRow | null> {
+  const since = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await admin
+    .from("wifi_paid_passes")
+    .select(PIX_PASS_COLUMNS)
+    .eq("branch_id", branchId)
+    .eq("mac_address", mac)
+    .eq("status", "pending")
+    .gte("created_at", since)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error || !data) return null;
+  return data as PixPassRow;
+}
+
 export async function findBranchPixConfig(
   admin: any,
   branchId: string,
@@ -535,6 +562,82 @@ export async function verifyAndSettlePixPass(
     return { outcome: "ignored", reason: "settle_unavailable" };
   }
   return mapSettleRpcResult(data as SettleRpcResult | null, "late_payment");
+}
+
+export type SettlePendingPixPassesSummary = {
+  checked: number;
+  settled: number;
+  refunded: number;
+  stillPending: number;
+  errors: number;
+};
+
+/**
+ * Confirmação automática do Caixa Extra (PR #267): o cron da Vercel
+ * (1 min) confere os passes pendentes na API do PSP e dá baixa — sem
+ * depender da página do portal, que morre quando a cortesia dá internet
+ * (o Android fecha o navegador do portal cativo; o cliente paga no banco
+ * e não há página para voltar e confirmar).
+ *
+ * - Janela: passes `pending` criados há no máximo 2 h (o QR dura 10 min;
+ *   a folga cobre pagamento tardio, que a verificação antes da expiração
+ *   preguiçosa ainda baixa — mesma regra da rota de status).
+ * - Lote: no máximo 20 por passada (1 chamada de PSP por passe).
+ * - Idempotente: `verifyAndSettlePixPass` usa o claim de 8 s e a RPC
+ *   `settle_pix_pass` é idempotente — a passada pode rodar junto com o
+ *   polling do portal sem duplicar a baixa.
+ * - Falha de um passe (PSP fora, config ausente) não trava os outros.
+ */
+export async function settlePendingPixPasses(
+  admin: any,
+  options?: {
+    now?: Date;
+    limit?: number;
+    verify?: (admin: any, pass: PixPassRow) => Promise<SettlePixPassOutcome>;
+  },
+): Promise<SettlePendingPixPassesSummary> {
+  const now = options?.now ?? new Date();
+  const limit = options?.limit ?? 20;
+  const verify = options?.verify ?? verifyAndSettlePixPass;
+  const summary: SettlePendingPixPassesSummary = {
+    checked: 0,
+    settled: 0,
+    refunded: 0,
+    stillPending: 0,
+    errors: 0,
+  };
+  const since = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
+  const { data, error } = await admin
+    .from("wifi_paid_passes")
+    .select(
+      "id, company_id, branch_id, plan_id, plan_name, duration_minutes, download_kbps, upload_kbps, amount_cents, psp_provider, psp_payment_id, txid, last_psp_sync_at, pix_payload, pix_qr_image, status, mac_address, ip_address, device_type, rescue_code, qr_expires_at, paid_at, created_at",
+    )
+    .eq("status", "pending")
+    .gte("created_at", since)
+    .order("created_at", { ascending: true })
+    .limit(limit);
+  if (error || !Array.isArray(data)) {
+    console.error("[pix-pass] settle-pending list error:", error);
+    return { ...summary, errors: 1 };
+  }
+  for (const pass of data as PixPassRow[]) {
+    summary.checked += 1;
+    try {
+      const outcome = await verify(admin, pass);
+      if (outcome.outcome === "applied" || outcome.outcome === "duplicate") {
+        summary.settled += 1;
+      } else if (outcome.outcome === "refunded") {
+        summary.refunded += 1;
+      } else {
+        summary.stillPending += 1;
+      }
+    } catch (err) {
+      console.error("[pix-pass] settle-pending pass error:", pass.txid, err);
+      summary.errors += 1;
+      summary.stillPending += 1;
+    }
+  }
+  return summary;
 }
 
 async function refundPixPassByPaymentId(

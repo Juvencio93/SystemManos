@@ -6,9 +6,10 @@
  * o valor aparecendo ao passar o mouse, horário de pico em destaque e as
  * últimas vendas. Cores vivas: verde para o dinheiro, âmbar para o pico.
  */
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Banknote, Clock3, TrendingUp } from "lucide-react";
+import { Banknote, Clock3, Copy, TrendingUp } from "lucide-react";
 import {
   Bar,
   BarChart,
@@ -24,6 +25,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { listCaixaExtraSalesReport } from "@/lib/caixa-extra.functions";
 import { countAxisTicks, salesAxisTicks } from "@/lib/caixa-extra-report";
+import { formatRescueCode } from "@/lib/pix-portal";
 
 function formatBRL(cents: number) {
   return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -71,6 +73,7 @@ function SalesTooltip({
 }
 
 export function CaixaExtraReport({ branchId }: { branchId: string }) {
+  const [copiedRescueCode, setCopiedRescueCode] = useState<string | null>(null);
   const fetchReport = useServerFn(listCaixaExtraSalesReport);
   const reportQuery = useQuery({
     queryKey: ["caixa-extra-sales-report", branchId],
@@ -282,7 +285,7 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
             {report.recentSales.length === 0 ? (
               <p className="py-4 text-center text-sm text-muted-foreground">
                 Nenhuma venda ainda. Quando o primeiro cliente pagar o PIX, a venda aparece
-                aqui com o plano, o valor e a hora.
+                aqui com o plano, o valor, a hora e o código de resgate.
               </p>
             ) : (
               <ul className="divide-y divide-white/5">
@@ -299,6 +302,32 @@ export function CaixaExtraReport({ branchId }: { branchId: string }) {
                           minute: "2-digit",
                         })}
                       </span>
+                      {sale.rescueCode ? (
+                        <span className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
+                          Código de resgate:{" "}
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 font-mono font-bold text-foreground underline"
+                            title="Copiar código de resgate"
+                            onClick={async () => {
+                              const code = formatRescueCode(sale.rescueCode);
+                              try {
+                                await navigator.clipboard.writeText(code);
+                              } catch {
+                                // Sem clipboard: o código já está visível para digitar.
+                              }
+                              setCopiedRescueCode(code);
+                              window.setTimeout(() => setCopiedRescueCode(null), 2000);
+                            }}
+                          >
+                            <Copy className="size-3" />
+                            {formatRescueCode(sale.rescueCode)}
+                          </button>
+                          {copiedRescueCode === formatRescueCode(sale.rescueCode) ? (
+                            <span className="text-emerald-300">Copiado!</span>
+                          ) : null}
+                        </span>
+                      ) : null}
                     </span>
                     <span className="font-display font-bold text-emerald-300">
                       {formatBRL(sale.amountCents)}

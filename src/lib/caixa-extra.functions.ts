@@ -1361,7 +1361,7 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
 
     const { data: passes, error: passesError } = await admin
       .from("wifi_paid_passes")
-      .select("id, plan_id, paid_at")
+      .select("id, plan_id, paid_at, rescue_code")
       .eq("branch_id", data.branchId)
       .eq("status", "paid")
       .gte("paid_at", new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString())
@@ -1377,7 +1377,9 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
       throw new Error("Não foi possível carregar o relatório de vendas.");
     }
 
-    const paidPasses = (passes as { id: string; plan_id: string | null; paid_at: string | null }[] | null) ?? [];
+    const paidPasses = (
+      passes as { id: string; plan_id: string | null; paid_at: string | null; rescue_code: string | null }[] | null
+    ) ?? [];
     const planIds = [...new Set(paidPasses.map((pass) => pass.plan_id).filter(Boolean))] as string[];
     const passIds = paidPasses.map((pass) => pass.id);
 
@@ -1423,6 +1425,7 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
         id: pass.id,
         planName: pass.plan_id ? (planNameById.get(pass.plan_id) ?? null) : null,
         paidAt: pass.paid_at,
+        rescueCode: pass.rescue_code ?? null,
       })),
       timezone,
     });

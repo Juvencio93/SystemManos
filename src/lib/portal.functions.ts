@@ -21,6 +21,8 @@ import { normalizeUrl } from "@/lib/url-utils";
 import { getPortalPixMode, type PaidModeSource } from "@/lib/pix-radius.server";
 import {
   findActivePixPassForMac,
+  findRecentPendingPixPassForMac,
+  verifyAndSettlePixPass,
   normalizePixMac,
   type PixPassRow,
 } from "@/lib/pix-pass.server";
@@ -163,7 +165,26 @@ async function getPaidPortalData(
 
   let activePaidPass: PaidPortalData["activePaidPass"] = null;
   if (mac) {
-    const pass: PixPassRow | null = await findActivePixPassForMac(admin, branchId, mac, now);
+    let pass: PixPassRow | null = await findActivePixPassForMac(admin, branchId, mac, now);
+    if (!pass) {
+      // Confirmação automática (PR #267): sem passe pago, pode haver um
+      // passe pendente que já foi pago no banco — a página do portal
+      // morreu quando a cortesia deu internet e nunca confirmou. O
+      // servidor verifica esse passe na API do PSP AGORA, na carga do
+      // portal, e dá baixa se pago (claim de 8 s; idempotente). Se o PSP
+      // falhar, o portal segue normal mostrando os planos — nada trava.
+      try {
+        const pending = await findRecentPendingPixPassForMac(admin, branchId, mac, now);
+        if (pending) {
+          const outcome = await verifyAndSettlePixPass(admin, pending);
+          if (outcome.outcome === "applied" || outcome.outcome === "duplicate") {
+            pass = await findActivePixPassForMac(admin, branchId, mac, now);
+          }
+        }
+      } catch (error) {
+        console.error("[portal] settle on reconnect failed:", error);
+      }
+    }
     if (pass) {
       const expiresMs = pass.expires_at ? Date.parse(pass.expires_at) : NaN;
       activePaidPass = {
