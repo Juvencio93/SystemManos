@@ -349,6 +349,24 @@ export function toPublicPixPassStatus(
 }
 
 // ---------------------------------------------------------------------------
+// Reuso do QR pendente (Fase 0, auditoria C4)
+// ---------------------------------------------------------------------------
+
+/**
+ * Um passe `pending` só é reutilizável enquanto o QR ainda está vivo: o
+ * cliente pode ter a tela aberta e o pagamento em voo. QR vencido não
+ * reutiliza — a criação segue normal (o passe antigo continua baixável
+ * pelo cron/reconexão se foi pago; expirar aqui mataria a baixa tardia).
+ */
+export function isReusablePendingPixPass(
+  pass: { status?: string | null; qr_expires_at?: string | null } | null | undefined,
+  now: Date = new Date(),
+): boolean {
+  if (!pass || pass.status !== "pending" || !pass.qr_expires_at) return false;
+  return Date.parse(pass.qr_expires_at) > now.getTime();
+}
+
+// ---------------------------------------------------------------------------
 // Expiração preguiçosa do QR (sem sweep: o status marca ao consultar)
 // ---------------------------------------------------------------------------
 
