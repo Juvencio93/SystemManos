@@ -616,6 +616,24 @@ export const getBranchPixConfig = createServerFn({ method: "GET" })
     };
   });
 
+/**
+ * Fase 0 (auditoria C1): chave de testes da LynxPix valida, mas não recebe
+ * PIX de verdade — salvar como ativa venderia QRs impagáveis. A recusa é
+ * aqui, no salvamento, sem tocar na config já salva (a anterior continua
+ * valendo). A venda também é travada na criação (pix-pass.create.ts) para
+ * configs salvas antes desta trava.
+ */
+export function assertLynxPixProductionMode(
+  provider: string,
+  mode: "test" | "live" | null,
+): void {
+  if (provider === "lynxpix" && mode === "test") {
+    throw new Error(
+      "Essa chave da LynxPix é de testes — ela não recebe PIX de verdade. Cole a chave de produção (lynx_live_…) para vender.",
+    );
+  }
+}
+
 export const saveBranchPixConfig = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((data: unknown) => parseOrFriendlyError(savePixConfigSchema, data))
@@ -672,6 +690,10 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     // para a tela exibir; não há coluna no banco para ele.
     const validationMode: "test" | "live" | null =
       validation.mode ?? lynxPixModeFromKey(effectiveToken);
+
+    // Fase 0 (auditoria C1): chave de testes não vende. Recusa sem
+    // marcar erro na config existente (ela continua valendo).
+    assertLynxPixProductionMode(data.provider, validationMode);
 
     // Webhook: token novo a cada salvamento (32 bytes hex). A URL pública é
     // a da rota real (`/api/public/pix-pass-webhook/<provider>/<branchId>`,
@@ -799,6 +821,88 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
       config: toPublicConfig(saved, manualWebhookUrl, validationMode),
       manualWebhookUrl,
     };
+  });
+
+// ---------------------------------------------------------------------------
+// Ativação manual do Mercado Pago (Fase 0, auditoria C2)
+// ---------------------------------------------------------------------------
+
+/**
+ * O cadastro automático do webhook do Mercado Pago falha com frequência
+ * (escopo do token) e a config fica `pending` para sempre — não existe
+ * ativação no código. O dono cola a URL do webhook à mão no painel do
+ * Mercado Pago e confirma aqui: revalida as credenciais (sem cadastrar
+ * webhook) e, se o token é válido, põe `active`. A venda passa a valer
+ * por polling + botão "Já paguei" (o webhook passa a ser só um extra).
+ */
+export const activateMercadoPagoPixConfig = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((data: unknown) => parseOrFriendlyError(targetSchema, data))
+  .handler(async ({ data, context }) => {
+    const scope = await resolveScope(context.userId, data);
+    assertCanSavePixConfig(scope);
+    requireBranchId(scope);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const admin = supabaseAdmin as any;
+
+    const existing = await findPixConfig(admin, scope);
+    if (!existing) {
+      throw new Error("Não há Recebimento Pix configurado para esta filial.");
+    }
+    if (existing.psp_provider !== "mercadopago") {
+      throw new Error("A ativação manual só vale para o Mercado Pago.");
+    }
+    if (existing.status === "active") {
+      return { success: true, config: toPublicConfig(existing), alreadyActive: true };
+    }
+    if (!existing.access_token_encrypted) {
+      throw new Error("Informe o token de acesso do Mercado Pago antes de ativar.");
+    }
+    let accessToken: string | null;
+    try {
+      accessToken = decryptSecret(existing.access_token_encrypted) as string | null;
+    } catch {
+      throw new Error("Não foi possível ler o token salvo. Informe o token atual novamente.");
+    }
+    if (!accessToken) {
+      throw new Error("Informe o token de acesso do Mercado Pago antes de ativar.");
+    }
+
+    const adapter = getPixPspAdapter("mercadopago");
+    let validation: { ok: true; mode?: "test" | "live" } | { ok: false; error: string };
+    try {
+      validation = await withTimeout(
+        adapter.validateCredentials({ accessToken, pixKey: existing.pix_key }),
+        15_000,
+        "Não consegui validar agora — tente de novo em instantes.",
+      );
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Não consegui validar agora — tente de novo em instantes.";
+      await markPixConfigError(admin, existing, message).catch(() => undefined);
+      throw new Error(message);
+    }
+    if (!validation || validation.ok === false) {
+      const message =
+        (validation as { error?: string } | null)?.error?.trim() ||
+        "Não consegui validar as credenciais do Mercado Pago. Confira o token.";
+      await markPixConfigError(admin, existing, message).catch(() => undefined);
+      throw new Error(message);
+    }
+
+    const now = new Date().toISOString();
+    const { data: updated, error } = await admin
+      .from("branch_pix_configs")
+      .update({ status: "active", last_validated_at: now, last_error: null, updated_at: now })
+      .eq("id", existing.id)
+      .select(PIX_CONFIG_COLUMNS)
+      .single();
+    if (error || !updated) {
+      throw new Error("Não foi possível ativar as vendas. Tente de novo.");
+    }
+    return { success: true, config: toPublicConfig(updated as BranchPixConfigRow) };
   });
 
 // ---------------------------------------------------------------------------

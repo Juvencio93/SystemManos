@@ -6,6 +6,7 @@ import {
   consumePixRateLimit,
   generatePixTxid,
   getPixClientIp,
+  isReusablePendingPixPass,
   normalizePixMac,
   pixCreateRateLimitBucket,
   resolvePaidPassBandwidth,
@@ -14,7 +15,7 @@ import {
   PIX_PASS_LEIGO_ERRORS,
   PIX_PASS_QR_MINUTES,
 } from "@/lib/pix-pass.server";
-import { getPixPspAdapter, isPixPspProvider } from "@/lib/pix-psp";
+import { getPixPspAdapter, isPixPspProvider, lynxPixModeFromKey } from "@/lib/pix-psp";
 
 const createBodySchema = z.object({
   branchId: z.string().uuid(),
@@ -124,6 +125,15 @@ export const Route = createFileRoute("/api/pix-pass/create")({
             return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
           }
 
+          // Fase 0 (auditoria C1): chave de testes da LynxPix salva antes
+          // desta trava não pode vender — o QR nunca receberia PIX real.
+          if (
+            config.psp_provider === "lynxpix" &&
+            lynxPixModeFromKey(accessToken) === "test"
+          ) {
+            return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
+          }
+
           // Asaas cobra no cliente da EMPRESA (documento da filial, ou da
           // empresa quando a filial não tem um próprio).
           let companyDocument: string | null = null;
@@ -146,6 +156,42 @@ export const Route = createFileRoute("/api/pix-pass/create")({
               companyName =
                 companyName ?? (company as { name?: string | null } | null)?.name ?? null;
             }
+          }
+
+          // Fase 0 (auditoria C4): mesmo aparelho com QR ainda vivo não
+          // gera segunda cobrança — devolve o QR existente (evita pagar 2x
+          // pelo mesmo tempo). Se a consulta falhar, segue criando (a venda
+          // nunca pode travar por causa desta checagem).
+          const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+          const { data: existingPending, error: existingPendingError } = await admin
+            .from("wifi_paid_passes")
+            .select(
+              "txid, pix_payload, pix_qr_image, qr_expires_at, plan_name, amount_cents, status",
+            )
+            .eq("branch_id", branchId)
+            .eq("mac_address", mac)
+            .eq("status", "pending")
+            .gte("created_at", twoHoursAgo)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (existingPendingError) {
+            console.error("[pix-pass/create] pending reuse lookup error:", existingPendingError);
+          }
+          if (existingPending && isReusablePendingPixPass(existingPending)) {
+            return jsonOk(
+              {
+                txid: existingPending.txid,
+                pixPayload: existingPending.pix_payload,
+                pixQrImage: existingPending.pix_qr_image,
+                qrExpiresAt: existingPending.qr_expires_at,
+                planName: existingPending.plan_name,
+                amountCents: existingPending.amount_cents,
+                status: "pending",
+                reused: true,
+              },
+              200,
+            );
           }
 
           const txid = generatePixTxid(branchId);

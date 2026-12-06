@@ -17,6 +17,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
+  activateMercadoPagoPixConfig,
   createPaidPlan,
   getBranchPixConfig,
   saveBranchPixConfig,
@@ -163,6 +164,7 @@ export function CaixaExtraConfig({
   const queryClient = useQueryClient();
   const fetchConfig = useServerFn(getBranchPixConfig);
   const saveConfig = useServerFn(saveBranchPixConfig);
+  const activateMp = useServerFn(activateMercadoPagoPixConfig);
   const saveMode = useServerFn(setPaidMode);
   const createPlan = useServerFn(createPaidPlan);
   const updatePlan = useServerFn(updatePaidPlan);
@@ -253,6 +255,28 @@ export function CaixaExtraConfig({
     },
     onError: (error: Error) =>
       friendlyToastError(error, "Não foi possível salvar. Confira os campos e tente de novo."),
+  });
+
+  // Fase 0 (auditoria C2): o Mercado Pago fica `pending` quando o cadastro
+  // automático do webhook falha, e não havia como ativar. O dono cola a
+  // URL à mão no painel do Mercado Pago e confirma aqui.
+  const activateMpMutation = useMutation({
+    mutationFn: () =>
+      activateMp({
+        data: {
+          kind,
+          targetId,
+        },
+      }),
+    onSuccess: () => {
+      toast.success("Vendas ativadas — o portal já vende com o Mercado Pago.");
+      invalidate();
+    },
+    onError: (error: Error) =>
+      friendlyToastError(
+        error,
+        "Não foi possível ativar as vendas. Confira o token e tente de novo.",
+      ),
   });
 
   const modeMutation = useMutation({
@@ -500,7 +524,7 @@ export function CaixaExtraConfig({
                 />
                 <p className="text-xs text-muted-foreground">
                   {provider === "lynxpix"
-                    ? "A API key é cifrada antes de ir ao banco e nunca é exibida de volta. Vale a chave de testes (lynx_test_…) ou a de produção (lynx_live_…). A chave Pix é só a referência da conta — a LynxPix não permite conferir chaves Pix pela API."
+                    ? "A API key é cifrada antes de ir ao banco e nunca é exibida de volta. Só vale a chave de produção (lynx_live_…) — chave de testes não vende, porque não recebe PIX de verdade. A chave Pix é só a referência da conta — a LynxPix não permite conferir chaves Pix pela API."
                     : "Use o token de produção — chave de testes é recusada. O token é cifrado antes de ir ao banco e nunca é exibido de volta."}
                 </p>
                 {provider === "lynxpix" && config?.pixMode && (
@@ -516,9 +540,9 @@ export function CaixaExtraConfig({
               <div className="rounded-lg border border-amber-300/25 bg-amber-300/5 p-3 text-sm">
                 <p className="font-semibold">Cole esta URL no painel do Mercado Pago</p>
                 <p className="text-muted-foreground">
-                  O cadastro automático do webhook não foi possível. Enquanto a URL não for
-                  colada, a confirmação continua funcionando pelo botão “Já paguei, verificar
-                  agora”.
+                  O cadastro automático do webhook não foi possível. Enquanto as vendas não
+                  forem ativadas, o portal fica grátis. Cole a URL acima no painel do Mercado
+                  Pago e toque em “Já colei a URL — ativar vendas”.
                 </p>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <code className="break-all text-xs">{config.manualWebhookUrl}</code>
@@ -529,6 +553,15 @@ export function CaixaExtraConfig({
                     onClick={() => copyText(config.manualWebhookUrl ?? "", "URL")}
                   >
                     <Copy className="size-4" /> Copiar URL
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={activateMpMutation.isPending}
+                    onClick={() => activateMpMutation.mutate()}
+                  >
+                    {activateMpMutation.isPending && <Loader2 className="size-4 animate-spin" />}
+                    Já colei a URL — ativar vendas
                   </Button>
                 </div>
               </div>

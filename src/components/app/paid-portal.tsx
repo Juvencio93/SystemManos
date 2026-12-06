@@ -373,28 +373,13 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     };
   }, [view, pollTxid, refreshStatus]);
 
-  // QR expirado → volta aos planos com mensagem leiga.
-  useEffect(() => {
-    if ((view !== "qr" && view !== "waiting") || !qr) return;
-    if (qrSecondsLeft <= 0) {
-      toast.error("Este código expirou — gere um novo.");
-      setQr(null);
-      setGrace(null);
-      setWaitingQrSecondsLeft(null);
-      setView("plans");
-    }
-  }, [view, qr, qrSecondsLeft]);
-
-  // QR expirado no aguardo sem QR restaurado (o status informa os segundos).
-  useEffect(() => {
-    if (view !== "waiting" || qr || waitingQrSecondsLeft === null) return;
-    if (waitingQrSecondsLeft <= 0) {
-      toast.error("Este código expirou — gere um novo.");
-      setWaitingQrSecondsLeft(null);
-      setWaitingTxid(null);
-      setView("plans");
-    }
-  }, [view, qr, waitingQrSecondsLeft]);
+  // Fase 0 (auditoria C3): a expiração do QR NÃO é decidida pelo relógio
+  // local. O status do servidor verifica o pagamento na API do PSP antes
+  // da expiração preguiçosa, e o cron/reconexão baixam pagamentos tardios
+  // por até 2 h — declarar "expirou" aqui empurrava quem pagou no minuto
+  // 11 a gerar outro QR e pagar de novo. Quem declara "expirou" é o
+  // servidor, no refreshStatus (status === "expired"), e o polling de 4 s
+  // continua enquanto a tela de aguardo estiver aberta.
 
   // Contagem da troca automática para a velocidade cheia (trava 1).
   useEffect(() => {
@@ -533,6 +518,13 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       if (!res.ok) {
         toast.error(res.error ?? "Não consegui gerar o PIX agora — tente de novo.");
         return;
+      }
+      // Fase 0 (auditoria C4): o servidor devolveu o QR já gerado para
+      // este aparelho — avisa para não pagar de novo.
+      if (res.data.reused) {
+        toast.success(
+          `Você já tem um código gerado para ${res.data.planName} — use o mesmo código, sem pagar de novo.`,
+        );
       }
       const nextQr: QrState = {
         txid: res.data.txid,
@@ -811,8 +803,10 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                     Pague com PIX
                   </h2>
                   <p className="text-sm text-[color:var(--portal-muted)]">
-                    {qr.planName} · {formatPaidPlanPrice(qr.amountCents)} · expira em{" "}
-                    {formatSecondsLeft(qrSecondsLeft)}
+                    {qr.planName} · {formatPaidPlanPrice(qr.amountCents)} ·{" "}
+                    {qrSecondsLeft > 0
+                      ? `expira em ${formatSecondsLeft(qrSecondsLeft)}`
+                      : "aguardando confirmação — pode levar alguns minutos, não gere outro código"}
                   </p>
                 </div>
 
@@ -920,7 +914,9 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                     pagar. Depois de pagar, volte aqui: liberamos sozinho em alguns segundos — se
                     demorar, toque em &ldquo;Já paguei, verificar agora&rdquo;.
                     {waitingQrSecondsLeft !== null
-                      ? ` — o código expira em ${formatSecondsLeft(waitingQrSecondsLeft)}`
+                      ? waitingQrSecondsLeft > 0
+                        ? ` — o código expira em ${formatSecondsLeft(waitingQrSecondsLeft)}`
+                        : " — aguardando confirmação — pode levar alguns minutos, não gere outro código"
                       : ""}
                     .
                   </p>
