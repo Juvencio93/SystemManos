@@ -571,6 +571,7 @@ describe("Asaas verifyPayment (trava 2)", () => {
           status: "RECEIVED",
           value: 19.9,
           externalReference: "TXID-TESTE-123",
+          paymentDate: "2026-12-06T10:30:00.000-03:00",
         },
       };
     });
@@ -581,6 +582,29 @@ describe("Asaas verifyPayment (trava 2)", () => {
       status: "paid",
       amountCents: 1990,
       txid: "TXID-TESTE-123",
+      paidAt: "2026-12-06T10:30:00.000-03:00",
+    });
+  });
+
+  it("sem paymentDate, paidAt é null e a baixa usa a hora da baixa", async () => {
+    mockFetch(() => ({
+      ok: true,
+      status: 200,
+      body: {
+        id: "pay_124",
+        status: "RECEIVED",
+        value: 19.9,
+        externalReference: "TXID-TESTE-124",
+      },
+    }));
+    const adapter = new AsaasPixPspAdapter();
+    await expect(
+      adapter.verifyPayment({ accessToken: "token-valido", pspPaymentId: "pay_124" }),
+    ).resolves.toEqual({
+      status: "paid",
+      amountCents: 1990,
+      txid: "TXID-TESTE-124",
+      paidAt: null,
     });
   });
 
@@ -605,6 +629,7 @@ describe("Mercado Pago verifyPayment (trava 2)", () => {
           status: "approved",
           transaction_amount: 10,
           external_reference: "TXID-MP-123",
+          date_approved: "2026-12-06T10:31:00.000-03:00",
         },
       };
     });
@@ -615,6 +640,29 @@ describe("Mercado Pago verifyPayment (trava 2)", () => {
       status: "paid",
       amountCents: 1000,
       txid: "TXID-MP-123",
+      paidAt: "2026-12-06T10:31:00.000-03:00",
+    });
+  });
+
+  it("sem date_approved, paidAt é null e a baixa usa a hora da baixa", async () => {
+    mockFetch(() => ({
+      ok: true,
+      status: 200,
+      body: {
+        id: 223,
+        status: "approved",
+        transaction_amount: 10,
+        external_reference: "TXID-MP-223",
+      },
+    }));
+    const adapter = new MercadoPagoPixPspAdapter();
+    await expect(
+      adapter.verifyPayment({ accessToken: "token-valido", pspPaymentId: "223" }),
+    ).resolves.toEqual({
+      status: "paid",
+      amountCents: 1000,
+      txid: "TXID-MP-223",
+      paidAt: null,
     });
   });
 
@@ -627,6 +675,7 @@ describe("Mercado Pago verifyPayment (trava 2)", () => {
         status: "refunded",
         transaction_amount: 10,
         external_reference: "TXID-MP-222",
+        date_approved: "2026-12-06T09:00:00.000-03:00",
       },
     }));
     const adapter = new MercadoPagoPixPspAdapter();
@@ -636,6 +685,7 @@ describe("Mercado Pago verifyPayment (trava 2)", () => {
       status: "refunded",
       amountCents: 1000,
       txid: "TXID-MP-222",
+      paidAt: "2026-12-06T09:00:00.000-03:00",
     });
   });
 });

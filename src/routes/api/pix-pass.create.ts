@@ -158,6 +158,12 @@ export const Route = createFileRoute("/api/pix-pass/create")({
             return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
           }
 
+          // Mesma guarda para o Mercado Pago: token de testes salvo antes
+          // desta trava não pode vender — o QR nunca receberia PIX real.
+          if (config.psp_provider === "mercadopago" && accessToken.startsWith("TEST-")) {
+            return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
+          }
+
           // Asaas cobra no cliente da EMPRESA (documento da filial, ou da
           // empresa quando a filial não tem um próprio).
           let companyDocument: string | null = null;

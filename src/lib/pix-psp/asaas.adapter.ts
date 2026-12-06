@@ -337,6 +337,10 @@ export class AsaasPixPspAdapter implements PixPspAdapter {
         status: mapAsaasPaymentStatus(payment?.status),
         amountCents: value === null ? null : Math.round(value * 100),
         txid: typeof payment?.externalReference === "string" ? payment.externalReference : null,
+        // Hora do pagamento no Asaas (`paymentDate`): sem ela a venda
+        // conta no dia da baixa, não no dia do pagamento (Fase 3, B11).
+        // Ausente (ainda não pago) vira null e o motor usa a hora da baixa.
+        paidAt: typeof payment?.paymentDate === "string" ? payment.paymentDate : null,
       };
     } catch {
       throw new Error(PIX_PSP_LEIGO_ERRORS.statusFailed);
