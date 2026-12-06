@@ -121,7 +121,7 @@ function makeFakeAdmin(overrides: {
     portal_target_id: COMPANY_ID,
     portal_target_kind: "company",
     grant_kind: "pix_grace",
-    pending_checkin: { kind: "pix_grace", pass_id: "pass-1", session_seconds: 300 },
+    pending_checkin: { kind: "pix_grace", pass_id: "pass-1", session_seconds: 180 },
     expires_at: isoIn(10 * 60 * 1000),
     revoked_at: null,
     last_authenticated_at: null,
@@ -181,7 +181,7 @@ function makeFakeAdmin(overrides: {
 }
 
 describe("authorizeHotspotAccess — grant pago de RB sem filial", () => {
-  it("cortesia com alvo 'company' autoriza 300 s a 512k (modo pago da sede)", async () => {
+  it("cortesia com alvo 'company' autoriza 180 s a 2M (modo pago da sede)", async () => {
     const admin = makeFakeAdmin();
     const reply = await authorizeHotspotAccess(admin, {
       username: `mt_${"a".repeat(32)}`,
@@ -189,10 +189,10 @@ describe("authorizeHotspotAccess — grant pago de RB sem filial", () => {
       routerIdentity: ROUTER_IDENTITY,
     });
     expect(reply).not.toBeNull();
-    expect(reply?.sessionTimeoutSeconds).toBe(300);
+    expect(reply?.sessionTimeoutSeconds).toBe(180);
     expect(reply?.idleTimeoutSeconds).toBe(15);
-    expect(reply?.downloadKbps).toBe(512);
-    expect(reply?.uploadKbps).toBe(512);
+    expect(reply?.downloadKbps).toBe(2048);
+    expect(reply?.uploadKbps).toBe(2048);
   });
 
   it("grant de filial que não é a sede é negado", async () => {

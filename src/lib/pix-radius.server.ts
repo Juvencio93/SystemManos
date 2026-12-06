@@ -11,9 +11,9 @@
  *
  * Regras (§6.2, ordem de avaliação):
  *  1. Sem config de PIX ativa, ou modo GRÁTIS → fluxo atual (lead).
- *  2. Modo PAGO + grant de cortesia válido → 300 s (ou 120 s em backoff,
+ *  2. Modo PAGO + grant de cortesia válido → 180 s (ou 120 s em backoff,
  *     decidido na emissão do grant e gravado no pending_checkin),
- *     Idle-Timeout 15 s, 512k/512k (trava 1).
+ *     Idle-Timeout 15 s, 2M/2M (trava 1).
  *  3. Modo PAGO + passe `paid` ativo → Session-Timeout =
  *     min(segundos restantes, 7200) — fatiado em no máximo 2 h (trava 4) —,
  *     Idle-Timeout da filial, banda do snapshot do passe.
@@ -31,13 +31,13 @@
 import { resolvePaidMode, type PaidMode, type PaidModeSchedule } from "./pix-paid-mode";
 import { isPixPspProvider, type PixPspProvider } from "./pix-psp";
 
-/** Cortesia: 5 min, 512k/512k, Idle-Timeout 15 s (trava 1, §3.2/§6.2). */
-export const PIX_GRACE_SESSION_SECONDS = 300;
-/** Backoff (trava 5, §8.4): em pico de cortesias não pagas, 5 min → 2 min. */
+/** Cortesia: 3 min, 2M/2M, Idle-Timeout 15 s (trava 1, §3.2/§6.2). */
+export const PIX_GRACE_SESSION_SECONDS = 180;
+/** Backoff (trava 5, §8.4): em pico de cortesias não pagas, 3 min → 2 min. */
 export const PIX_GRACE_BACKOFF_SESSION_SECONDS = 120;
 export const PIX_GRACE_IDLE_TIMEOUT_SECONDS = 15;
-export const PIX_GRACE_DOWNLOAD_KBPS = 512;
-export const PIX_GRACE_UPLOAD_KBPS = 512;
+export const PIX_GRACE_DOWNLOAD_KBPS = 2048;
+export const PIX_GRACE_UPLOAD_KBPS = 2048;
 
 /** Fatiamento do Session-Timeout pago em no máximo 2 h (trava 4, §6.2). */
 export const PIX_PAID_MAX_SESSION_SECONDS = 7200;
@@ -82,7 +82,7 @@ export type PixRadiusDecisionInput = {
   /** Passe vinculado ao grant (pelo pending_checkin.pass_id). */
   pass: PixRadiusPassState;
   /**
-   * Segundos da cortesia gravados na emissão do grant (300, ou 120 em
+   * Segundos da cortesia gravados na emissão do grant (180, ou 120 em
    * backoff). Ignorado para grants pagos.
    */
   graceSessionSeconds?: number | null;
@@ -109,7 +109,7 @@ export function decidePixRadiusReply(input: PixRadiusDecisionInput): PixRadiusRe
   // confirmou durante a cortesia, o passe está `paid` e a resposta é a
   // do passe (caso 3) — a troca de perfil acontece no logout → login
   // local da tela de sucesso (trava 1); sem ele, a cortesia morre em
-  // 5 min (idle 15 s) e a próxima autenticação já é a cheia.
+  // 3 min (idle 15 s) e a próxima autenticação já é a cheia.
   if (input.grantKind === "pix_grace") {
     if (pass.status === "paid" && pass.secondsLeft > 0) {
       return paidReply(input, pass);

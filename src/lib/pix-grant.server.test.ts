@@ -1,8 +1,9 @@
 /**
  * Caixa Extra v1 — testes da cortesia, do passe pago e do resgate (PR 3).
  *
- * Cobre: cortesia só no clique (300 s, replay idempotente, 2 não pagas/24h
- * por MAC, circuit breaker por filial, backoff 5 → 2 min), passe pago
+ * Cobre: cortesia só no clique (180 s, replay idempotente + retomada
+ * de outro passe, 3 não pagas/1h por MAC, circuit breaker por filial,
+ * backoff 5 → 2 min), passe pago
  * (grant pix_paid, MAC divergente → resgate), resgate (transferência +
  * revogação do MAC antigo, escopo por filial, rate-limit por MAC e por
  * filial com bloqueio de 15 min).
@@ -19,7 +20,7 @@ import {
   grantPixGrace,
   grantPixPaid,
   redeemPixPass,
-  PIX_GRACE_MAX_UNPAID_PER_MAC_24H,
+  PIX_GRACE_MAX_UNPAID_PER_MAC_1H,
 } from "./pix-grant.server";
 
 const COMPANY_ID = "00000000-0000-4000-8000-000000000001";
@@ -301,7 +302,7 @@ function pixGrantRow(overrides: Row = {}): Row {
     username: `mt_${"a".repeat(32)}`,
     mac_address: MAC,
     grant_kind: "pix_grace",
-    pending_checkin: { kind: "pix_grace", pass_id: "pass-1", session_seconds: 300 },
+    pending_checkin: { kind: "pix_grace", pass_id: "pass-1", session_seconds: 180 },
     expires_at: isoIn(10 * 60 * 1000),
     revoked_at: null,
     ...overrides,
@@ -309,15 +310,15 @@ function pixGrantRow(overrides: Row = {}): Row {
 }
 
 describe("decideGraceSessionSeconds (backoff, trava 5)", () => {
-  it("5 min normal; 2 min acima do limiar", () => {
-    expect(decideGraceSessionSeconds(5, 5)).toBe(300);
+  it("3 min normal; 2 min acima do limiar", () => {
+    expect(decideGraceSessionSeconds(5, 5)).toBe(180);
     expect(decideGraceSessionSeconds(6, 5)).toBe(120);
-    expect(decideGraceSessionSeconds(0, 5)).toBe(300);
+    expect(decideGraceSessionSeconds(0, 5)).toBe(180);
   });
 });
 
 describe("grantPixGrace", () => {
-  it("concede a cortesia no clique: grant pix_grace + credenciais + 300 s", async () => {
+  it("concede a cortesia no clique: grant pix_grace + credenciais + 180 s", async () => {
     const admin = makeFakeAdmin({
       passes: [passRow()],
       configs: [graceConfigRow()],
@@ -330,7 +331,7 @@ describe("grantPixGrace", () => {
     });
     expect(outcome.outcome).toBe("granted");
     if (outcome.outcome !== "granted") return;
-    expect(outcome.sessionSeconds).toBe(300);
+    expect(outcome.sessionSeconds).toBe(180);
     expect(outcome.alreadyGranted).toBe(false);
     expect(outcome.login.loginUrl).toBe(LOGIN_ONLY);
     expect(outcome.login.username.startsWith("mt_")).toBe(true);
@@ -359,7 +360,7 @@ describe("grantPixGrace", () => {
     expect(outcome.outcome).toBe("granted");
     if (outcome.outcome !== "granted") return;
     expect(outcome.alreadyGranted).toBe(true);
-    expect(outcome.sessionSeconds).toBe(300);
+    expect(outcome.sessionSeconds).toBe(180);
     expect(admin._store.hotspot_access_grants).toHaveLength(1);
     expect(admin._store.wifi_paid_passes[0].grace_count).toBe(1);
   });
@@ -389,7 +390,32 @@ describe("grantPixGrace", () => {
     expect(outcome.sessionSeconds).toBe(120);
   });
 
-  it(`limite por MAC: ${PIX_GRACE_MAX_UNPAID_PER_MAC_24H} não pagas em 24h → negada`, async () => {
+  it(`limite por MAC: ${PIX_GRACE_MAX_UNPAID_PER_MAC_1H} não pagas em 1h → negada`, async () => {
+    const oldGraces = [0, 1, 2].map((i) =>
+      passRow({
+        id: `pass-old-${i}`,
+        txid: `MT00ABCDEF1234567890ABCDE${i}0`,
+        grace_granted_at: isoAgo(30 * 60 * 1000),
+        status: "expired",
+      }),
+    );
+    const admin = makeFakeAdmin({
+      passes: [passRow(), ...oldGraces],
+      configs: [graceConfigRow()],
+      handoffs: [handoffRow()],
+    });
+    const outcome = await grantPixGrace(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("denied");
+    if (outcome.outcome !== "denied") return;
+    expect(outcome.reason).toBe("grace_mac_limit");
+    expect(admin._store.hotspot_access_grants).toHaveLength(0);
+  });
+
+  it("janela do limite por MAC: 2 não pagas há 2h não contam → concedida", async () => {
     const oldGraces = [0, 1].map((i) =>
       passRow({
         id: `pass-old-${i}`,
@@ -408,10 +434,36 @@ describe("grantPixGrace", () => {
       macAddress: MAC,
       handoffId: "handoff-1",
     });
-    expect(outcome.outcome).toBe("denied");
-    if (outcome.outcome !== "denied") return;
-    expect(outcome.reason).toBe("grace_mac_limit");
-    expect(admin._store.hotspot_access_grants).toHaveLength(0);
+    expect(outcome.outcome).toBe("granted");
+  });
+
+  it("retomada na recompra: cortesia ativa de outro passe → concedida sem gastar nova", async () => {
+    const admin = makeFakeAdmin({
+      passes: [passRow()],
+      configs: [graceConfigRow()],
+      handoffs: [handoffRow()],
+      grants: [
+        {
+          id: "grant-other-pass",
+          username: "mt_AAAAAAAAAAAAAAAA",
+          mac_address: MAC,
+          grant_kind: "pix_grace",
+          pending_checkin: { kind: "pix_grace", pass_id: "pass-other", session_seconds: 180 },
+          expires_at: isoIn(5 * 60 * 1000),
+          revoked_at: null,
+        },
+      ],
+    });
+    const outcome = await grantPixGrace(admin, {
+      txid: "MT00ABCDEF1234567890ABCDEF12",
+      macAddress: MAC,
+      handoffId: "handoff-1",
+    });
+    expect(outcome.outcome).toBe("granted");
+    if (outcome.outcome !== "granted") return;
+    expect(outcome.alreadyGranted).toBe(true);
+    expect(outcome.login.username).toBe("mt_AAAAAAAAAAAAAAAA");
+    expect(admin._store.hotspot_access_grants).toHaveLength(1);
   });
 
   it("circuit breaker: 25 cortesias na filial em 1h → negada", async () => {
@@ -552,7 +604,7 @@ describe("RB sem filial vinculada (empresa com matriz sem filial)", () => {
     });
     expect(outcome.outcome).toBe("granted");
     if (outcome.outcome !== "granted") return;
-    expect(outcome.sessionSeconds).toBe(300);
+    expect(outcome.sessionSeconds).toBe(180);
     expect(admin._store.hotspot_access_grants).toHaveLength(1);
     expect(admin._store.hotspot_access_grants[0].grant_kind).toBe("pix_grace");
     // A trigger guard_hotspot_grant_assignment exige alvo "company" quando

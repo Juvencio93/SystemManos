@@ -2,7 +2,7 @@
  * Caixa Extra v1 — testes da decisão RADIUS (PR 3).
  *
  * Cobre a tabela §6.2 (todos os casos), o fatiamento min(restante, 7200)
- * (trava 4), a cortesia 300 s / backoff 120 s / idle 15 s (travas 1 e 5),
+ * (trava 4), a cortesia 180 s / backoff 120 s / idle 15 s (travas 1 e 5),
  * a decisão de modo por filial (fail-open) e a venda só com PSP validado.
  */
 
@@ -68,7 +68,7 @@ describe("decidePixRadiusReply — tabela §6.2", () => {
     expect(decidePixRadiusReply(baseInput({ mode: "gratis" }))).toBeNull();
   });
 
-  it("caso 2: cortesia válida → 300 s, idle 15 s, 512k/512k", () => {
+  it("caso 2: cortesia válida → 180 s, idle 15 s, 2M/2M", () => {
     const reply = decidePixRadiusReply(
       baseInput({
         grantKind: "pix_grace",
@@ -78,8 +78,8 @@ describe("decidePixRadiusReply — tabela §6.2", () => {
     expect(reply).toEqual({
       sessionTimeoutSeconds: PIX_GRACE_SESSION_SECONDS,
       idleTimeoutSeconds: 15,
-      downloadKbps: 512,
-      uploadKbps: 512,
+      downloadKbps: 2048,
+      uploadKbps: 2048,
     });
   });
 
@@ -93,7 +93,7 @@ describe("decidePixRadiusReply — tabela §6.2", () => {
     );
     expect(reply?.sessionTimeoutSeconds).toBe(120);
     expect(reply?.idleTimeoutSeconds).toBe(15);
-    expect(reply?.downloadKbps).toBe(512);
+    expect(reply?.downloadKbps).toBe(2048);
   });
 
   it("caso 2 → 3: pagamento confirmou durante a cortesia → resposta do passe", () => {
