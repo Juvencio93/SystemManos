@@ -1,7 +1,9 @@
+import { MIKROTIK_KIT_VERSION } from "@/lib/mikrotik-kit";
+
 const baseUrl = "https://manostech-system.com.br";
 
 export function heartbeatScript(identity: string, token: string) {
-  const kitVersion = "2026.11.06.1";
+  const kitVersion = MIKROTIK_KIT_VERSION;
   const scriptSource = `
   :local routerIdentity "${identity}"
   :local heartbeatToken "${token}"

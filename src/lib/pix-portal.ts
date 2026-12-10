@@ -157,6 +157,22 @@ export function formatRescueCode(code: string | null): string {
  */
 export const SUCCESS_CHAIN_COUNTDOWN_SECONDS = 3;
 
+/**
+ * Polling leve do status do pagamento enquanto o QR/aguardo está aberto
+ * (PR 1): 4 s detecta o "pago" em segundos sem martelar o rate limit da
+ * rota de status (1 req/2 s). O debate da montagem pediu 3–5 s.
+ */
+export const PAID_PORTAL_POLL_INTERVAL_MS = 4000;
+
+/**
+ * Tempo visível da tela "Pagamento confirmado — liberando" antes de
+ * navegar para a RB (PR 1): o cliente precisa VER a troca acontecendo —
+ * sem esse respiro, a navegação direta mostrava a página da RB sem
+ * nenhum feedback. 800 ms é só o respiro visual; a troca em si é a
+ * navegação logout → login na RB (trava 1).
+ */
+export const PAID_PORTAL_RELEASE_DELAY_MS = 800;
+
 /** QR salvo na sessionStorage para restaurar após o login de cortesia. */
 export type SavedPixQr = {
   txid: string;

@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { heartbeatScript } from "./rb-heartbeat-script.server";
+import { PR1_LOGIN_BY, PR1_MAC_AUTH_MODE } from "./mikrotik-kit";
 import { hotspotRouterToken } from "./hotspot-router-auth";
 
 export function assignmentSignature(identity: string, version: number) {
@@ -32,7 +33,7 @@ export function assignmentCleanupScript(identity: string, version: number) {
   :do { /ip hotspot user remove [find where name~"^mt_"] } on-error={ :log warning "Manos Tech cleanup: users kept" }
   :do { /ip hotspot ip-binding remove [find where comment~"^MANOS-TENANT"] } on-error={ :log warning "Manos Tech cleanup: bindings kept" }
   :local hp [/ip hotspot profile find where name="hsprof1"]
-  :if ([:len $hp] = 1) do={ /ip hotspot profile set $hp login-by=http-chap,http-pap use-radius=yes }
+  :if ([:len $hp] = 1) do={ /ip hotspot profile set $hp login-by=${PR1_LOGIN_BY} mac-auth-mode=${PR1_MAC_AUTH_MODE} use-radius=yes }
 }
 :do { /tool fetch url="https://manostech-system.com.br/mikrotik/login.html" check-certificate=yes dst-path="flash/hotspot/login.html" } on-error={ :log warning "Manos Tech login page fetch failed; will retry" }
 :do { /tool fetch url="https://manostech-system.com.br/mikrotik/alogin.html" check-certificate=yes dst-path="flash/hotspot/alogin.html" } on-error={ :log warning "Manos Tech alogin page fetch failed; will retry" }

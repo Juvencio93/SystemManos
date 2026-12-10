@@ -5,7 +5,7 @@ describe("heartbeat script com piggyback", () => {
   const script = heartbeatScript("MT-TESTE", "token-de-teste");
 
   it("marca a versão do kit novo (rollout rastreável pelo X-Manos-Kit-Version)", () => {
-    expect(script).toContain("2026.11.06.1");
+    expect(script).toContain("2026.12.10.1");
   });
 
   it("mantém o ciclo de 120s", () => {
