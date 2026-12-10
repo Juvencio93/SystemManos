@@ -166,12 +166,14 @@ describe("findRecentPendingPixPassForMac", () => {
     };
     const found = await findRecentPendingPixPassForMac(
       admin as never,
-      "branch-1",
+      { companyId: "company-1", branchId: "branch-1" },
       "AA:BB:CC:DD:EE:FF",
       new Date("2026-12-06T10:50:00.000Z"),
     );
     expect(found?.id).toBe("pass-recent");
     // Janela de 2 h: criado às 10:49, consulta às 10:50 → since = 08:50.
+    expect(calls).toContainEqual(["company_id", "company-1"]);
+    expect(calls).toContainEqual(["branch_id", "branch-1"]);
     expect(calls).toContainEqual(["created_at", "2026-12-06T08:50:00.000Z"]);
     expect(calls).toContainEqual(["status", "pending"]);
   });
@@ -201,7 +203,7 @@ describe("findRecentPendingPixPassesForMac (Fase 3 — M5)", () => {
     };
     const found = await findRecentPendingPixPassesForMac(
       admin as never,
-      "branch-1",
+      { companyId: "company-1", branchId: "branch-1" },
       "AA:BB:CC:DD:EE:FF",
       new Date("2026-12-06T10:50:00.000Z"),
     );

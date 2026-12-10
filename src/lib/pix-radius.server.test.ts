@@ -214,13 +214,18 @@ describe("getBranchPixMode", () => {
     return {
       from: () => ({
         select: () => ({
+          // findBranchPixConfig: eq(company_id) + eq(branch_id).
           eq: () => ({
-            maybeSingle: async () => ({ data: config, error: null }),
+            eq: () => ({
+              maybeSingle: async () => ({ data: config, error: null }),
+            }),
           }),
         }),
       }),
     };
   }
+
+  const UNIT = { companyId: "company-1", branchId: "branch-1" };
 
   it("devolve pago com config vendável e manual ligado", async () => {
     const { mode } = await getBranchPixMode(
@@ -232,20 +237,20 @@ describe("getBranchPixMode", () => {
         auto_schedule: null,
         timezone: "America/Sao_Paulo",
       }),
-      "branch-1",
+      UNIT,
       NOW,
     );
     expect(mode).toBe("pago");
   });
 
   it("fail-open: sem config ou erro de banco → grátis", async () => {
-    expect((await getBranchPixMode(fakeAdmin(null), "branch-1", NOW)).mode).toBe("gratis");
+    expect((await getBranchPixMode(fakeAdmin(null), UNIT, NOW)).mode).toBe("gratis");
     const throwing = {
       from: () => {
         throw new Error("banco fora do ar");
       },
     };
-    expect((await getBranchPixMode(throwing, "branch-1", NOW)).mode).toBe("gratis");
+    expect((await getBranchPixMode(throwing, UNIT, NOW)).mode).toBe("gratis");
   });
 });
 
@@ -268,30 +273,50 @@ describe("getPortalPixMode — empresa usa a sede", () => {
       from: (table: string) => {
         if (table === "branches") {
           if (opts.throwOn === "branches") throw new Error("banco fora do ar");
-          return {
-            select: () => ({
-              eq: () => ({
-                eq: () => ({
-                  order: () => ({
-                    limit: () => ({
-                      maybeSingle: async () => ({
-                        data: opts.headquartersBranchId
-                          ? { id: opts.headquartersBranchId }
-                          : null,
-                        error: null,
-                      }),
-                    }),
-                  }),
-                }),
-              }),
-            }),
+          // Duas leituras passam por aqui: `resolveBillingUnit` (por id,
+          // devolve id/company_id/is_headquarters) e
+          // `getHeadquartersBranchId` (por company_id + is_headquarters,
+          // devolve só o id). A cadeia registra os filtros e o
+          // `maybeSingle` responde conforme a leitura.
+          const filters: Array<{ column: string; value: unknown }> = [];
+          const chain: Record<string, unknown> = {
+            eq: (column: string, value: unknown) => {
+              filters.push({ column, value });
+              return chain;
+            },
+            order: () => chain,
+            limit: () => chain,
+            maybeSingle: async () => {
+              const byId = filters.find((filter) => filter.column === "id");
+              if (byId) {
+                const id = String(byId.value);
+                return {
+                  data: {
+                    id,
+                    company_id: "company-1",
+                    is_headquarters: id === opts.headquartersBranchId,
+                  },
+                  error: null,
+                };
+              }
+              return {
+                data: opts.headquartersBranchId
+                  ? { id: opts.headquartersBranchId }
+                  : null,
+                error: null,
+              };
+            },
           };
+          return { select: () => chain };
         }
         if (opts.throwOn === "configs") throw new Error("banco fora do ar");
         return {
           select: () => ({
+            // findBranchPixConfig: eq(company_id) + eq(branch_id).
             eq: () => ({
-              maybeSingle: async () => ({ data: opts.config, error: null }),
+              eq: () => ({
+                maybeSingle: async () => ({ data: opts.config, error: null }),
+              }),
             }),
           }),
         };

@@ -44,6 +44,12 @@ import {
   type CaixaExtraReport,
 } from "@/lib/caixa-extra-report";
 import { decryptSecret, encryptSecret, maskStoredSecret } from "@/lib/crypto.server";
+import {
+  applyBillingUnitFilter,
+  requireBillingUnit,
+  resolveBillingScope,
+  type BillingUnit,
+} from "@/lib/billing-unit";
 import { getBranchDisplayName, getCompanyDisplayName } from "@/lib/name-utils";
 import { getPixPspAdapter, pixPassWebhookUrl, pixPspShortLabel, type PixPspProvider } from "@/lib/pix-psp";
 import { DEFAULT_PAID_PLANS } from "@/lib/pix-default-plans";
@@ -87,6 +93,12 @@ type Scope = {
   companyId: string;
   branchId: string | null;
   role: "adm" | "matriz" | "filial" | "revenda";
+  /**
+   * Unidade de cobrança resolvida (P1): para o alvo "empresa", o id da
+   * filial sede — é ela que as tabelas de cobrança usam (branch_id NOT
+   * NULL). Null quando a empresa não tem filial sede cadastrada.
+   */
+  billingUnit: BillingUnit | null;
 };
 
 type UserRoleRow = {
@@ -99,83 +111,26 @@ type UserRoleRow = {
 const ROLE_PRIORITY = ["adm", "matriz", "filial", "revenda"] as const;
 
 /**
- * Escopo de acesso do painel (mesmo padrão de `hotspot-config.functions.ts`,
- * adaptado): adm pode tudo; matriz só a própria company; filial só a própria
- * branch; revenda só empresas/filiais do próprio reseller_id.
+ * Escopo de acesso do painel (P1): contrato único em
+ * `billing-unit.ts` — a mesma regra que
+ * `hotspot-config.functions.ts` mantinha em cópia própria. O alvo
+ * "empresa" resolve a unidade de cobrança para a filial sede, então a
+ * Sede lê e escreve nas tabelas de cobrança (branch_id NOT NULL) em vez
+ * de consultar `branch_id IS NULL` e voltar vazia.
  */
 async function resolveScope(userId: string, target: z.infer<typeof targetSchema>): Promise<Scope> {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-
-  let companyId = target.targetId;
-  let branchId: string | null = null;
-  let targetResellerId: string | null = null;
-
-  if (target.kind === "company") {
-    const { data: company, error } = await supabaseAdmin
-      .from("companies")
-      .select("id, reseller_id")
-      .eq("id", target.targetId)
-      .maybeSingle();
-    if (error || !company) throw new Error("Matriz não encontrada.");
-    targetResellerId = company.reseller_id;
-  } else {
-    const { data: branch, error } = await supabaseAdmin
-      .from("branches")
-      .select("id, company_id, reseller_id")
-      .eq("id", target.targetId)
-      .maybeSingle();
-    if (error || !branch) throw new Error("Filial não encontrada.");
-    companyId = branch.company_id;
-    branchId = branch.id;
-    targetResellerId = branch.reseller_id;
-    if (!targetResellerId) {
-      const { data: company } = await supabaseAdmin
-        .from("companies")
-        .select("reseller_id")
-        .eq("id", branch.company_id)
-        .maybeSingle();
-      targetResellerId = company?.reseller_id ?? null;
-    }
-  }
-
-  const { data: roles, error: rolesError } = await supabaseAdmin
-    .from("user_roles")
-    .select("role, company_id, branch_id, reseller_id")
-    .eq("user_id", userId);
-  if (rolesError) throw new Error("Não foi possível validar as permissões.");
-
-  const primaryRole = ([...(roles ?? [])] as UserRoleRow[]).sort(
-    (a, b) => ROLE_PRIORITY.indexOf(a.role) - ROLE_PRIORITY.indexOf(b.role),
-  )[0];
-
-  if (!primaryRole) throw new Error("Usuário sem perfil de acesso configurado.");
-
-  const allowed =
-    primaryRole.role === "adm" ||
-    (primaryRole.role === "matriz" && primaryRole.company_id === companyId) ||
-    (primaryRole.role === "filial" && primaryRole.branch_id === branchId) ||
-    (primaryRole.role === "revenda" &&
-      Boolean(primaryRole.reseller_id) &&
-      primaryRole.reseller_id === targetResellerId);
-
-  if (!allowed) {
-    throw new Error("Sem permissão para acessar o Caixa Extra desta unidade.");
-  }
-
-  return { companyId, branchId, role: primaryRole.role };
+  return resolveBillingScope(
+    userId,
+    target,
+    "Sem permissão para acessar o Caixa Extra desta unidade.",
+  );
 }
 
 /**
- * As tabelas do Caixa Extra têm `branch_id` NOT NULL (1 linha por filial):
- * escrita sem filial não tem onde gravar. A leitura com `kind: "company"`
- * devolve vazio (sem config = sem Caixa Extra); a escrita exige a filial.
+ * Escrita em tabela de cobrança sem unidade resolvida não tem onde gravar
+ * (`branch_id` NOT NULL): `requireBillingUnit` (billing-unit.ts)
+ * é o guarda — mesma mensagem leiga do `requireBranchId` antigo.
  */
-function requireBranchId(scope: Scope): string {
-  if (!scope.branchId) {
-    throw new Error("Escolha uma filial para configurar o Recebimento Pix.");
-  }
-  return scope.branchId;
-}
 
 function assertCanSavePixConfig(scope: Scope) {
   if (scope.role === "filial") {
@@ -508,11 +463,11 @@ const setPaidModeSchema = targetSchema.extend({
 // ---------------------------------------------------------------------------
 
 async function findPixConfig(admin: any, scope: Scope): Promise<BranchPixConfigRow | null> {
-  let query = admin
-    .from("branch_pix_configs")
-    .select(PIX_CONFIG_COLUMNS)
-    .eq("company_id", scope.companyId);
-  query = scope.branchId ? query.eq("branch_id", scope.branchId) : query.is("branch_id", null);
+  const unit = requireBillingUnit(scope);
+  const query = applyBillingUnitFilter(
+    admin.from("branch_pix_configs").select(PIX_CONFIG_COLUMNS),
+    unit,
+  );
   const { data, error } = await query.maybeSingle();
   if (error) {
     if (isMissingCaixaExtraTable(error)) throw missingTableError();
@@ -539,12 +494,12 @@ async function findPlanInScope(
   scope: Scope,
   planId: string,
 ): Promise<PaidPlanRow | null> {
-  const { data, error } = await admin
-    .from("wifi_paid_plans")
-    .select(PLAN_COLUMNS)
+  const unit = requireBillingUnit(scope);
+  const { data, error } = await applyBillingUnitFilter(
+    admin.from("wifi_paid_plans").select(PLAN_COLUMNS),
+    unit,
+  )
     .eq("id", planId)
-    .eq("company_id", scope.companyId)
-    .eq("branch_id", scope.branchId as string)
     .maybeSingle();
   if (error) {
     if (isMissingCaixaExtraTable(error)) throw missingTableError();
@@ -559,11 +514,11 @@ async function findActivePlanByName(
   name: string,
   excludeId: string | null,
 ): Promise<{ id: string } | null> {
-  let query = admin
-    .from("wifi_paid_plans")
-    .select("id")
-    .eq("company_id", scope.companyId)
-    .eq("branch_id", scope.branchId as string)
+  const unit = requireBillingUnit(scope);
+  let query = applyBillingUnitFilter(
+    admin.from("wifi_paid_plans").select("id"),
+    unit,
+  )
     .eq("name", name)
     .eq("is_active", true);
   if (excludeId) query = query.neq("id", excludeId);
@@ -593,13 +548,17 @@ export const getBranchPixConfig = createServerFn({ method: "GET" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const admin = supabaseAdmin as any;
 
-    let configQuery = admin
-      .from("branch_pix_configs")
-      .select(PIX_CONFIG_COLUMNS)
-      .eq("company_id", scope.companyId);
-    configQuery = scope.branchId
-      ? configQuery.eq("branch_id", scope.branchId)
-      : configQuery.is("branch_id", null);
+    // Empresa sem filial sede: não há unidade de cobrança para ler — a
+    // tela mostra "sem config" como antes (a escrita exige a filial).
+    const unit = scope.billingUnit;
+    if (!unit) {
+      return { config: null, plans: [] };
+    }
+
+    const configQuery = applyBillingUnitFilter(
+      admin.from("branch_pix_configs").select(PIX_CONFIG_COLUMNS),
+      unit,
+    );
     const { data: config, error: configError } = await configQuery.maybeSingle();
     if (configError) {
       if (isMissingCaixaExtraTable(configError)) {
@@ -608,13 +567,10 @@ export const getBranchPixConfig = createServerFn({ method: "GET" })
       throw new Error("Não foi possível carregar a configuração de recebimento.");
     }
 
-    let plansQuery = admin
-      .from("wifi_paid_plans")
-      .select(PLAN_COLUMNS)
-      .eq("company_id", scope.companyId);
-    plansQuery = scope.branchId
-      ? plansQuery.eq("branch_id", scope.branchId)
-      : plansQuery.is("branch_id", null);
+    const plansQuery = applyBillingUnitFilter(
+      admin.from("wifi_paid_plans").select(PLAN_COLUMNS),
+      unit,
+    );
     const { data: plans, error: plansError } = await plansQuery.order("amount_cents", {
       ascending: true,
     });
@@ -692,10 +648,13 @@ function onlyDigits(value: string | null | undefined): string {
  * cadastrar.
  */
 export async function assertAsaasCompanyDocument(admin: any, scope: Scope): Promise<void> {
+  // O documento é o da unidade de cobrança (a filial sede, quando o alvo
+  // é a empresa) — ou o da empresa quando a filial não tem um próprio.
+  const unit = requireBillingUnit(scope);
   const { data: branch } = await admin
     .from("branches")
     .select("document")
-    .eq("id", scope.branchId)
+    .eq("id", unit.branchId)
     .maybeSingle();
   let document = (branch as { document?: string | null } | null)?.document ?? null;
   if (!onlyDigits(document)) {
@@ -740,10 +699,11 @@ export async function assertNoPendingPassesOnPspSwitch(
   const since = new Date(
     Date.now() - PIX_PASS_SETTLE_WINDOW_HOURS_MIRROR * 60 * 60 * 1000,
   ).toISOString();
-  const { data, error } = await admin
-    .from("wifi_paid_passes")
-    .select("id")
-    .eq("branch_id", scope.branchId)
+  const unit = requireBillingUnit(scope);
+  const { data, error } = await applyBillingUnitFilter(
+    admin.from("wifi_paid_passes").select("id"),
+    unit,
+  )
     .eq("status", "pending")
     .eq("psp_provider", existing.psp_provider)
     .gte("created_at", since)
@@ -770,7 +730,7 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     assertCanSavePixConfig(scope);
-    requireBranchId(scope);
+    const unit = requireBillingUnit(scope);
     assertValidTimezone(data.timezone);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const admin = supabaseAdmin as any;
@@ -840,9 +800,9 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     // a da rota real (`/api/public/pix-pass-webhook/<provider>/<branchId>`,
     // helper do pix-psp, mesmo padrão de resolveSiteUrl, com fallback
     // para o domínio de produção). A filial já foi exigida acima
-    // (`requireBranchId`), então o branchId existe aqui.
+    // (`requireBillingUnit`), então o branchId existe aqui.
     const webhookToken = randomBytes(32).toString("hex");
-    const webhookUrl = pixPassWebhookUrl(data.provider, scope.branchId as string);
+    const webhookUrl = pixPassWebhookUrl(data.provider, unit.branchId);
 
     let webhookId: string | null = existing?.webhook_id ?? null;
     let manualWebhookUrl: string | null = null;
@@ -911,7 +871,7 @@ export const saveBranchPixConfig = createServerFn({ method: "POST" })
     const now = new Date().toISOString();
     const record = {
       company_id: scope.companyId,
-      branch_id: scope.branchId,
+      branch_id: unit.branchId,
       psp_provider: data.provider,
       access_token_encrypted: accessTokenEncrypted,
       pix_key: data.pixKey,
@@ -991,7 +951,7 @@ export const activateMercadoPagoPixConfig = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     assertCanSavePixConfig(scope);
-    requireBranchId(scope);
+    requireBillingUnit(scope);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const admin = supabaseAdmin as any;
 
@@ -1080,6 +1040,7 @@ export async function insertPaidPlan(
     uploadKbps: number | null;
   },
 ): Promise<PaidPlanRow> {
+  const unit = requireBillingUnit(scope);
   assertNoActivePlanWithName(await findActivePlanByName(admin, scope, data.name, null));
 
   const now = new Date().toISOString();
@@ -1087,7 +1048,7 @@ export async function insertPaidPlan(
     .from("wifi_paid_plans")
     .insert({
       company_id: scope.companyId,
-      branch_id: scope.branchId,
+      branch_id: unit.branchId,
       name: data.name,
       duration_minutes: data.durationMinutes,
       amount_cents: data.amountCents,
@@ -1125,13 +1086,13 @@ export async function insertPaidPlan(
  * chamam via `seedDefaultPaidPlansBestEffort` e nunca falham por isso).
  */
 export async function seedDefaultPaidPlans(admin: any, scope: Scope): Promise<number> {
-  if (!scope.branchId) return 0;
+  const unit = scope.billingUnit;
+  if (!unit) return 0;
 
-  const { data: existingPlans, error: countError } = await admin
-    .from("wifi_paid_plans")
-    .select("id")
-    .eq("company_id", scope.companyId)
-    .eq("branch_id", scope.branchId);
+  const { data: existingPlans, error: countError } = await applyBillingUnitFilter(
+    admin.from("wifi_paid_plans").select("id"),
+    unit,
+  );
   if (countError) {
     if (isMissingCaixaExtraTable(countError)) throw missingTableError();
     throw new Error("Não foi possível verificar os planos existentes.");
@@ -1170,14 +1131,14 @@ export const createPaidPlan = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     assertCanManagePlans(scope);
-    requireBranchId(scope);
+    const unit = requireBillingUnit(scope);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const admin = supabaseAdmin as any;
 
     // Mínimo do PSP ativo (Fase 3, item 19 — M11): dentro do handler
     // (server-only), não no insertPaidPlan — função comum do
     // .functions.ts não pode usar import .server (quebra o build).
-    await assertPlanAmountForBranch(admin, scope.branchId, data.amountCents);
+    await assertPlanAmountForBranch(admin, unit, data.amountCents);
 
     const row = await insertPaidPlan(admin, scope, data);
     return { success: true, plan: toPublicPlan(row) };
@@ -1189,7 +1150,7 @@ export const updatePaidPlan = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     assertCanManagePlans(scope);
-    requireBranchId(scope);
+    const unit = requireBillingUnit(scope);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const admin = supabaseAdmin as any;
 
@@ -1197,7 +1158,7 @@ export const updatePaidPlan = createServerFn({ method: "POST" })
     if (!plan) throw new Error("Plano não encontrado.");
 
     assertNoActivePlanWithName(await findActivePlanByName(admin, scope, data.name, data.planId));
-    await assertPlanAmountForBranch(admin, scope.branchId, data.amountCents);
+    await assertPlanAmountForBranch(admin, unit, data.amountCents);
 
     const { data: updated, error } = await admin
       .from("wifi_paid_plans")
@@ -1229,7 +1190,7 @@ export const setPaidPlanActive = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     assertCanManagePlans(scope);
-    requireBranchId(scope);
+    requireBillingUnit(scope);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const admin = supabaseAdmin as any;
 
@@ -1312,7 +1273,7 @@ export async function upsertPixConfigMode(
     .from("branch_pix_configs")
     .insert({
       company_id: scope.companyId,
-      branch_id: scope.branchId,
+      branch_id: requireBillingUnit(scope).branchId,
       psp_provider: null,
       status: "pending",
       manual_override: input.manualOverride,
@@ -1336,7 +1297,7 @@ export const setPaidMode = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     assertCanSavePixConfig(scope);
-    requireBranchId(scope);
+    requireBillingUnit(scope);
     if (data.timezone) assertValidTimezone(data.timezone);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const admin = supabaseAdmin as any;
@@ -1475,6 +1436,10 @@ export const listCaixaExtraOverview = createServerFn({ method: "GET" })
     }
 
     const branchIds = units.map((unit) => unit.branchId);
+    // Escopo de empresa nos agregados (P1): a unidade é (company_id,
+    // branch_id) — o `IN (branch_id)` sozinho não pode atribuir venda de
+    // uma empresa a outra, nem deixar a Sede fora da soma.
+    const companyIds = [...new Set(units.map((unit) => unit.companyId))];
     try {
       const [
         { data: configs, error: configsError },
@@ -1484,11 +1449,17 @@ export const listCaixaExtraOverview = createServerFn({ method: "GET" })
         admin
           .from("branch_pix_configs")
           .select("branch_id, psp_provider, status")
+          .in("company_id", companyIds)
           .in("branch_id", branchIds),
-        admin.from("wifi_paid_plans").select("branch_id, is_active").in("branch_id", branchIds),
+        admin
+          .from("wifi_paid_plans")
+          .select("branch_id, is_active")
+          .in("company_id", companyIds)
+          .in("branch_id", branchIds),
         admin
           .from("wifi_paid_passes")
           .select("id, branch_id, paid_at")
+          .in("company_id", companyIds)
           .in("branch_id", branchIds)
           .eq("status", "paid"),
       ]);
@@ -1598,20 +1569,23 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
     if (!primaryRole) throw new Error("Usuário sem perfil de acesso configurado.");
     const role = primaryRole.role;
 
-    const [{ data: branch, error: branchError }, { data: config }] = await Promise.all([
-      admin
-        .from("branches")
-        .select("id, company_id, reseller_id")
-        .eq("id", data.branchId)
-        .maybeSingle(),
-      admin
-        .from("branch_pix_configs")
-        .select("timezone, psp_provider, status, access_token_encrypted")
-        .eq("branch_id", data.branchId)
-        .maybeSingle(),
-    ]);
+    const { data: branch, error: branchError } = await admin
+      .from("branches")
+      .select("id, company_id, reseller_id")
+      .eq("id", data.branchId)
+      .maybeSingle();
     if (branchError) throw new Error("Não foi possível carregar o relatório de vendas.");
     if (!branch) throw new Error("Filial fora do seu acesso.");
+
+    // A config é da unidade (company_id, branch_id) — o `branch_id`
+    // sozinho não basta no contrato da P1, e a empresa só existe depois
+    // de carregar a filial acima.
+    const { data: config } = await admin
+      .from("branch_pix_configs")
+      .select("timezone, psp_provider, status, access_token_encrypted")
+      .eq("company_id", branch.company_id)
+      .eq("branch_id", data.branchId)
+      .maybeSingle();
 
     const inScope =
       role === "adm" ||
@@ -1630,6 +1604,7 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
     const { data: passes, error: passesError } = await admin
       .from("wifi_paid_passes")
       .select("id, plan_id, paid_at, rescue_code")
+      .eq("company_id", branch.company_id)
       .eq("branch_id", data.branchId)
       .eq("status", "paid")
       .gte("paid_at", new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString())
@@ -1669,6 +1644,7 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
     const { data: refundedPasses } = await admin
       .from("wifi_paid_passes")
       .select("id, plan_id, amount_cents, refunded_at")
+      .eq("company_id", branch.company_id)
       .eq("branch_id", data.branchId)
       .eq("status", "refunded")
       .gte("refunded_at", new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString())
@@ -1733,7 +1709,7 @@ export const listCaixaExtraSalesReport = createServerFn({ method: "GET" })
     // dado, o alerta some.
     const stuckPendingPasses = await findStuckPendingPixPasses(
       admin,
-      data.branchId,
+      { companyId: branch.company_id, branchId: data.branchId },
       config ?? null,
     );
     return { report, timezone, stuckPendingPasses };
@@ -1754,7 +1730,7 @@ async function assertBranchReportScope(
   admin: any,
   userId: string,
   branchId: string,
-): Promise<void> {
+): Promise<{ id: string; company_id: string; reseller_id: string | null }> {
   const { data: roles, error: rolesError } = await admin
     .from("user_roles")
     .select("role, company_id, branch_id, reseller_id")
@@ -1780,6 +1756,7 @@ async function assertBranchReportScope(
       Boolean(primaryRole.reseller_id) &&
       branch.reseller_id === primaryRole.reseller_id);
   if (!inScope) throw new Error("Filial fora do seu acesso.");
+  return branch as { id: string; company_id: string; reseller_id: string | null };
 }
 
 export type CheckPixPassPaymentResult = {
@@ -1807,7 +1784,7 @@ export const checkPixPassPayment = createServerFn({ method: "POST" })
   .handler(async ({ context, data }): Promise<CheckPixPassPaymentResult> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const admin = supabaseAdmin as any;
-    await assertBranchReportScope(admin, context.userId, data.branchId);
+    const branch = await assertBranchReportScope(admin, context.userId, data.branchId);
 
     const notFound: CheckPixPassPaymentResult = {
       status: "not_found",
@@ -1819,7 +1796,8 @@ export const checkPixPassPayment = createServerFn({ method: "POST" })
     if (!isValidPixTxid(data.txid)) return notFound;
 
     let pass = await findPixPassByTxid(admin, data.txid);
-    if (!pass || pass.branch_id !== data.branchId) return notFound;
+    if (!pass || pass.branch_id !== data.branchId || pass.company_id !== branch.company_id)
+      return notFound;
 
     const formatUntil = (expiresAt: string | null): string => {
       if (!expiresAt) return "";
@@ -1915,12 +1893,13 @@ export const regeneratePixRescueCode = createServerFn({ method: "POST" })
   .handler(async ({ context, data }): Promise<{ rescueCode: string }> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const admin = supabaseAdmin as any;
-    await assertBranchReportScope(admin, context.userId, data.branchId);
+    const branch = await assertBranchReportScope(admin, context.userId, data.branchId);
 
     const { data: pass, error } = await admin
       .from("wifi_paid_passes")
       .select("id, branch_id, status, expires_at")
       .eq("id", data.passId)
+      .eq("company_id", branch.company_id)
       .eq("branch_id", data.branchId)
       .maybeSingle();
     if (error || !pass) throw new Error("Não encontrei essa venda nesta filial.");

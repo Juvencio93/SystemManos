@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database, Json } from "@/integrations/supabase/types";
+import { applyHotspotUnitFilter, resolveBillingScope } from "@/lib/billing-unit";
 import { encryptConfigSecrets } from "@/lib/crypto.server";
 import { normalizeMac } from "./rb-inventory";
 
@@ -20,8 +21,13 @@ export const getMikrotikActivationDownload = createServerFn({ method: "GET" })
   .handler(async ({ data, context }) => {
     const scope = await resolveScope(context.userId, data);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    let deviceQuery = (supabaseAdmin as any).from("hotspot_devices").select("router_identity,assignment_version").eq("company_id", scope.companyId);
-    deviceQuery = scope.branchId ? deviceQuery.eq("branch_id", scope.branchId) : deviceQuery.is("branch_id", null);
+    const deviceQuery = applyHotspotUnitFilter(
+      (supabaseAdmin as any)
+        .from("hotspot_devices")
+        .select("router_identity,assignment_version"),
+      scope.companyId,
+      scope.branchId,
+    );
     const { data: device } = await deviceQuery.maybeSingle();
     const secret = process.env["HOTSPOT_CREDENTIAL_SECRET"]?.trim();
     if (!device?.router_identity || !secret) throw new Error("Ativação personalizada indisponível.");
@@ -67,76 +73,13 @@ const saveSchema = targetSchema.extend({
 });
 
 type HotspotConfigRow = Database["public"]["Tables"]["hotspot_configs"]["Row"];
-type UserRoleRow = Pick<
-  Database["public"]["Tables"]["user_roles"]["Row"],
-  "role" | "company_id" | "branch_id" | "reseller_id"
->;
 
-const ROLE_PRIORITY = ["adm", "matriz", "filial", "revenda"] as const;
-
-async function resolveScope(
-  userId: string,
-  target: z.infer<typeof targetSchema>,
-): Promise<{ companyId: string; branchId: string | null; role: UserRoleRow["role"] }> {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-
-  let companyId = target.targetId;
-  let branchId: string | null = null;
-  let targetResellerId: string | null = null;
-
-  if (target.kind === "company") {
-    const { data: company, error } = await supabaseAdmin
-      .from("companies")
-      .select("id, reseller_id")
-      .eq("id", target.targetId)
-      .maybeSingle();
-    if (error || !company) throw new Error("Matriz não encontrada.");
-    targetResellerId = company.reseller_id;
-  } else {
-    const { data: branch, error } = await supabaseAdmin
-      .from("branches")
-      .select("id, company_id, reseller_id")
-      .eq("id", target.targetId)
-      .maybeSingle();
-    if (error || !branch) throw new Error("Filial não encontrada.");
-    companyId = branch.company_id;
-    branchId = branch.id;
-    targetResellerId = branch.reseller_id;
-    if (!targetResellerId) {
-      const { data: company } = await supabaseAdmin
-        .from("companies")
-        .select("reseller_id")
-        .eq("id", branch.company_id)
-        .maybeSingle();
-      targetResellerId = company?.reseller_id ?? null;
-    }
-  }
-
-  const { data: roles, error: rolesError } = await supabaseAdmin
-    .from("user_roles")
-    .select("role, company_id, branch_id, reseller_id")
-    .eq("user_id", userId);
-  if (rolesError) throw new Error("Não foi possível validar as permissões.");
-
-  const primaryRole = ([...(roles ?? [])] as UserRoleRow[]).sort(
-    (a, b) => ROLE_PRIORITY.indexOf(a.role) - ROLE_PRIORITY.indexOf(b.role),
-  )[0];
-
-  if (!primaryRole) throw new Error("Usuário sem perfil de acesso configurado.");
-
-  const allowed =
-    primaryRole.role === "adm" ||
-    (primaryRole.role === "matriz" && primaryRole.company_id === companyId) ||
-    (primaryRole.role === "filial" && primaryRole.branch_id === branchId) ||
-    (primaryRole.role === "revenda" &&
-      Boolean(primaryRole.reseller_id) &&
-      primaryRole.reseller_id === targetResellerId);
-
-  if (!allowed) {
-    throw new Error("Sem permissão para gerenciar este equipamento.");
-  }
-
-  return { companyId, branchId, role: primaryRole.role };
+// O escopo do painel (alvo empresa/filial + papel) é o contrato único de
+// `billing-unit.ts` — a mesma função que o Caixa Extra usa. O alvo
+// do painel segue sendo `branchId` (null = empresa): nas tabelas do
+// hotspot a Sede É `branch_id NULL`, ao contrário das tabelas de cobrança.
+async function resolveScope(userId: string, target: z.infer<typeof targetSchema>) {
+  return resolveBillingScope(userId, target, "Sem permissão para gerenciar este equipamento.");
 }
 
 function toPublicConfig(row: HotspotConfigRow | null) {
@@ -169,13 +112,15 @@ export const getHotspotConfig = createServerFn({ method: "GET" })
     const scope = await resolveScope(context.userId, data);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    let query = supabaseAdmin
-      .from("hotspot_configs")
-      .select(
-        "id, vendor, display_name, ssid, ap_mac, integration_mode, status, session_timeout_seconds, idle_timeout_seconds, download_kbps, upload_kbps, checkin_limit, checkin_block_minutes, limit_source, is_active, last_tested_at, last_test_status",
-      )
-      .eq("company_id", scope.companyId);
-    query = scope.branchId ? query.eq("branch_id", scope.branchId) : query.is("branch_id", null);
+    const query = applyHotspotUnitFilter(
+      supabaseAdmin
+        .from("hotspot_configs")
+        .select(
+          "id, vendor, display_name, ssid, ap_mac, integration_mode, status, session_timeout_seconds, idle_timeout_seconds, download_kbps, upload_kbps, checkin_limit, checkin_block_minutes, limit_source, is_active, last_tested_at, last_test_status",
+        ),
+      scope.companyId,
+      scope.branchId,
+    );
 
     const { data: config, error } = await query.maybeSingle();
     if (error) throw new Error("Não foi possível carregar a configuração do equipamento.");
@@ -190,11 +135,11 @@ export const getMikrotikProvisioning = createServerFn({ method: "GET" })
     const scope = await resolveScope(context.userId, data);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-    let configQuery = supabaseAdmin
-      .from("hotspot_configs")
-      .select("id, vendor")
-      .eq("company_id", scope.companyId);
-    configQuery = scope.branchId ? configQuery.eq("branch_id", scope.branchId) : configQuery.is("branch_id", null);
+    const configQuery = applyHotspotUnitFilter(
+      supabaseAdmin.from("hotspot_configs").select("id, vendor"),
+      scope.companyId,
+      scope.branchId,
+    );
     const { data: config } = await configQuery.maybeSingle();
     if (!config || !["mikrotik_hotspot", "mikrotik"].includes(config.vendor)) {
       throw new Error("Salve primeiro uma configuração de Wi-Fi para esta unidade.");
@@ -251,13 +196,13 @@ export const saveHotspotConfig = createServerFn({ method: "POST" })
       updated_at: new Date().toISOString(),
     };
 
-    let existingQuery = supabaseAdmin
-      .from("hotspot_configs")
-      .select("id, vendor, status, is_active")
-      .eq("company_id", scope.companyId);
-    existingQuery = scope.branchId
-      ? existingQuery.eq("branch_id", scope.branchId)
-      : existingQuery.is("branch_id", null);
+    const existingQuery = applyHotspotUnitFilter(
+      supabaseAdmin
+        .from("hotspot_configs")
+        .select("id, vendor, status, is_active"),
+      scope.companyId,
+      scope.branchId,
+    );
     const { data: existing, error: lookupError } = await existingQuery.maybeSingle();
     if (lookupError) throw new Error("Não foi possível localizar a configuração atual.");
 
@@ -395,8 +340,11 @@ const deviceActionSchema = z.object({
 async function getScopedConfigId(userId: string, target: z.infer<typeof targetSchema>) {
   const scope = await resolveScope(userId, target);
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-  let query = supabaseAdmin.from("hotspot_configs").select("id").eq("company_id", scope.companyId);
-  query = scope.branchId ? query.eq("branch_id", scope.branchId) : query.is("branch_id", null);
+  const query = applyHotspotUnitFilter(
+    supabaseAdmin.from("hotspot_configs").select("id"),
+    scope.companyId,
+    scope.branchId,
+  );
   const { data, error } = await query.maybeSingle();
   if (error || !data) throw new Error("Configuração do equipamento não encontrada.");
   return data.id;

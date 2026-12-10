@@ -76,7 +76,14 @@ function fakeAdmin(tables: Record<string, Row[]>): any {
   };
 }
 
-const SCOPE = { companyId: "company-1", branchId: "branch-1", role: "matriz" as const };
+const SCOPE = {
+  companyId: "company-1",
+  branchId: "branch-1",
+  role: "matriz" as const,
+  billingUnit: { companyId: "company-1", branchId: "branch-1", isHeadquarters: true },
+};
+
+const UNIT = { companyId: "company-1", branchId: "branch-1" };
 
 function configRow(overrides: Partial<BranchPixConfigRow> = {}): BranchPixConfigRow {
   return {
@@ -173,6 +180,7 @@ describe("GAP 1a — assertNoPendingPassesOnPspSwitch", () => {
       wifi_paid_passes: [
         {
           id: "pass-1",
+          company_id: "company-1",
           branch_id: "branch-1",
           status: "pending",
           psp_provider: "asaas",
@@ -192,7 +200,8 @@ describe("GAP 1a — assertNoPendingPassesOnPspSwitch", () => {
     const admin = fakeAdmin({
       wifi_paid_passes: [1, 2, 3].map((n) => ({
         id: `pass-${n}`,
-        branch_id: "branch-1",
+        company_id: "company-1",
+          branch_id: "branch-1",
         status: "pending",
         psp_provider: "asaas",
         created_at: hoursAgoIso(1),
@@ -208,6 +217,7 @@ describe("GAP 1a — assertNoPendingPassesOnPspSwitch", () => {
       wifi_paid_passes: [
         {
           id: "pass-1",
+          company_id: "company-1",
           branch_id: "branch-1",
           status: "pending",
           psp_provider: "asaas",
@@ -215,6 +225,7 @@ describe("GAP 1a — assertNoPendingPassesOnPspSwitch", () => {
         },
         {
           id: "pass-2",
+          company_id: "company-1",
           branch_id: "branch-1",
           status: "pending",
           psp_provider: "mercadopago",
@@ -238,6 +249,7 @@ describe("GAP 1a — assertNoPendingPassesOnPspSwitch", () => {
       wifi_paid_passes: [
         {
           id: "pass-1",
+          company_id: "company-1",
           branch_id: "branch-1",
           status: "pending",
           psp_provider: "asaas",
@@ -273,6 +285,7 @@ describe("GAP 1b — findStuckPendingPixPasses", () => {
           amount_cents: 400,
           created_at: hoursAgoIso(1),
           psp_provider: "asaas",
+          company_id: "company-1",
           branch_id: "branch-1",
           status: "pending",
         },
@@ -282,6 +295,7 @@ describe("GAP 1b — findStuckPendingPixPasses", () => {
           amount_cents: 600,
           created_at: hoursAgoIso(2),
           psp_provider: "lynxpix",
+          company_id: "company-1",
           branch_id: "branch-1",
           status: "pending",
         },
@@ -291,12 +305,13 @@ describe("GAP 1b — findStuckPendingPixPasses", () => {
           amount_cents: 1000,
           created_at: hoursAgoIso(25),
           psp_provider: "mercadopago",
+          company_id: "company-1",
           branch_id: "branch-1",
           status: "pending",
         },
       ],
     });
-    const stuck = await findStuckPendingPixPasses(admin, "branch-1", configRow());
+    const stuck = await findStuckPendingPixPasses(admin, UNIT, configRow());
     expect(stuck).toEqual([
       {
         txid: "MTF-LYNX-1",
@@ -318,12 +333,13 @@ describe("GAP 1b — findStuckPendingPixPasses", () => {
           amount_cents: 400,
           created_at: hoursAgoIso(1),
           psp_provider: "asaas",
+          company_id: "company-1",
           branch_id: "branch-1",
           status: "pending",
         },
       ],
     });
-    const stuck = await findStuckPendingPixPasses(admin, "branch-1", null);
+    const stuck = await findStuckPendingPixPasses(admin, UNIT, null);
     expect(stuck).toHaveLength(1);
     expect(stuck[0]?.oldProvider).toBe("asaas");
   });
@@ -337,16 +353,17 @@ describe("GAP 1b — findStuckPendingPixPasses", () => {
           amount_cents: 400,
           created_at: hoursAgoIso(1),
           psp_provider: "asaas",
+          company_id: "company-1",
           branch_id: "branch-1",
           status: "pending",
         },
       ],
     });
     await expect(
-      findStuckPendingPixPasses(admin, "branch-1", configRow({ status: "error" })),
+      findStuckPendingPixPasses(admin, UNIT, configRow({ status: "error" })),
     ).resolves.toHaveLength(1);
     await expect(
-      findStuckPendingPixPasses(admin, "branch-1", configRow()),
+      findStuckPendingPixPasses(admin, UNIT, configRow()),
     ).resolves.toHaveLength(0);
   });
 });
