@@ -39,6 +39,7 @@ import {
   type BillingUnitRef,
 } from "@/lib/billing-unit";
 import { decryptSecret } from "@/lib/crypto.server";
+import { dispatchPixDmAfterSettle } from "@/lib/pix-dm.server";
 import {
   getPixPspAdapter,
   normalizePixKeyForComparison,
@@ -803,7 +804,17 @@ export async function verifyAndSettlePixPass(
     console.error("[pix-pass] settle error:", error);
     return { outcome: "ignored", reason: "settle_unavailable" };
   }
-  return mapSettleRpcResult(data as SettleRpcResult | null, "late_payment");
+  const outcome = mapSettleRpcResult(data as SettleRpcResult | null, "late_payment");
+  if (outcome.outcome === "applied") {
+    // PR 2 — commit antes do dispatch: a baixa commitou na RPC acima, só
+    // agora o DM pode derrubar a cortesia (senão o re-auth leria dado
+    // stale e concederia outra cortesia). Best-effort: se o DM não for
+    // enfileirado, a baixa segue — o poller da VPS e o heartbeat cobrem.
+    // Cobre os 5 caminhos de baixa (webhook, cron, polling, reconnect,
+    // manual): todos passam por aqui.
+    await dispatchPixDmAfterSettle(admin, pass);
+  }
+  return outcome;
 }
 
 export type SettlePendingPixPassesSummary = {
