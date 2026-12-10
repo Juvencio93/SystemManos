@@ -4,14 +4,11 @@ import { decryptSecret, storedSecretMatches } from "@/lib/crypto.server";
 import {
   consumePixRateLimit,
   findBranchPixConfig,
-  findPixPassByPspPaymentId,
-  findPixPassByTxid,
   getPixClientIp,
   logPixWebhookEvent,
   pixWebhookRateLimitBucket,
+  processPixWebhookEvent,
   updatePixWebhookEventResult,
-  verifyAndRefundPixPass,
-  verifyAndSettlePixPass,
   PIX_WEBHOOK_LIMIT,
   PIX_WEBHOOK_MAX_BODY_BYTES,
   PIX_WEBHOOK_WINDOW_SECONDS,
@@ -30,11 +27,17 @@ function textResponse(message: string, status: number) {
  * POST /api/public/pix-pass-webhook/:provider/:branchId — webhook do PSP
  * do Caixa Extra (ARQUITETURA.md §5.2, um endpoint por PSP).
  *
- * O webhook é SÓ GATILHO (trava 2): nenhuma baixa acontece a partir do
- * payload. Ao receber o evento, o servidor consulta a API oficial do PSP
- * com o token daquela filial e só dá baixa se a API confirmar status +
- * valor exato + txid — com o claim atômico de 8 s antes da chamada.
- * Um webhook forjado não libera nada sozinho.
+ * Migração do webhook — gatilho + consulta ao PSP + baixa/settle
+ * (`processPixWebhookEvent`, em `pix-pass.server.ts`): o evento é só o
+ * gatilho que localiza o passe; a prova vem da API oficial do PSP
+ * (status + valor exato + txid, com claim atômico de 30 s antes da
+ * chamada) e a baixa é idempotente via `settle_pix_pass`. Um webhook
+ * forjado não libera nada sozinho, e o mesmo txid entregue duas vezes
+ * só baixa uma vez (a segunda vira `duplicate` no log).
+ *
+ * A consulta ao PSP tem teto de 5 s (`PIX_WEBHOOK_VERIFY_TIMEOUT_MS`):
+ * a rota responde ao PSP em menos de 10 s no pior caso; PSP lento vira
+ * `error` no log e o pg_cron de 1 min confirma a venda depois.
  *
  * - Asaas: valida o header `asaas-access-token` contra o token cifrado
  *   (padrão de `asaas-webhook-v2.ts`). Sem token válido → 401.
@@ -228,40 +231,10 @@ export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$br
             signatureValid,
           });
 
-          const pass =
-            (await findPixPassByPspPaymentId(admin, provider, event.pspPaymentId)) ??
-            (event.txid ? await findPixPassByTxid(admin, event.txid) : null);
-          if (!pass) {
-            await updatePixWebhookEventResult(admin, eventId, "ignored");
-            return textResponse("Pagamento não localizado.", 200);
-          }
-
-          let result: "applied" | "duplicate" | "ignored" | "error" = "ignored";
-          if (event.status === "refunded") {
-            const refunded = await verifyAndRefundPixPass(admin, pass);
-            result =
-              refunded.outcome === "refunded"
-                ? "applied"
-                : refunded.outcome === "duplicate"
-                  ? "duplicate"
-                  : refunded.outcome === "not_verified" &&
-                      (refunded.reason === "psp_unavailable" ||
-                        refunded.reason === "config_unavailable")
-                    ? "error"
-                    : "ignored";
-          } else {
-            const settled = await verifyAndSettlePixPass(admin, pass, { source: "webhook" });
-            result =
-              settled.outcome === "applied" || settled.outcome === "refunded"
-                ? "applied"
-                : settled.outcome === "duplicate"
-                  ? "duplicate"
-                  : settled.outcome === "not_verified" &&
-                      (settled.reason === "psp_unavailable" ||
-                        settled.reason === "config_unavailable")
-                    ? "error"
-                    : "ignored";
-          }
+          // Gatilho + consulta ao PSP + baixa/settle (migração do
+          // webhook): localiza o passe, confirma na API oficial e dá
+          // baixa idempotente. Nada sai do payload sem a prova da API.
+          const result = await processPixWebhookEvent(admin, provider, event);
 
           await updatePixWebhookEventResult(admin, eventId, result);
           return textResponse("OK", 200);

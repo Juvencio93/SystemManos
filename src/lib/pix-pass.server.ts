@@ -2,7 +2,8 @@
  * Caixa Extra v1 — motor PIX (PR 2).
  *
  * Orquestra a venda paga por PIX: criação da cobrança, polling de status,
- * webhook (só gatilho) e baixa idempotente. Server-side only.
+ * webhook (gatilho + consulta à API do PSP + baixa — a migração do
+ * webhook) e baixa idempotente. Server-side only.
  *
  * Travas aplicadas (ARQUITETURA.md §14):
  * - Trava 2: o webhook é SÓ gatilho — a baixa só acontece após confirmar
@@ -43,6 +44,7 @@ import {
   normalizePixKeyForComparison,
   pixPspShortLabel,
   validatePlanAmountForPsp,
+  type NormalizedPixEvent,
   type PixPaymentCheck,
   type PixPspProvider,
 } from "@/lib/pix-psp";
@@ -60,6 +62,12 @@ export const PIX_PASS_CLAIM_SECONDS = 30;
  * não pode travar 30 s esperando o PSP — com 5 s sem resposta, a página
  * carrega e o cron/polling confirmam depois. */
 export const PIX_PASS_RECONNECT_VERIFY_TIMEOUT_MS = 5000;
+/** Timeout da verificação no webhook (migração do webhook): a rota tem
+ * que responder ao PSP em menos de 10 s no pior caso — com 5 s sem
+ * resposta do PSP, o evento vira `error` no log e o pg_cron de 1 min
+ * confirma a venda depois. Sem este teto, a consulta lenta do adapter
+ * (30 s) segurava a resposta do webhook e o PSP reenviava o evento. */
+export const PIX_WEBHOOK_VERIFY_TIMEOUT_MS = 5000;
 /** Polling só consulta a API do PSP após 10 s sem webhook (§5.1). */
 export const PIX_PASS_POLL_MIN_AGE_SECONDS = 10;
 
@@ -575,7 +583,7 @@ export type RefundPixPassOutcome =
   | { outcome: "ignored"; reason: string }
   | {
       outcome: "not_verified";
-      reason: "claim_lost" | "config_unavailable" | "psp_unavailable" | "not_refunded" | "pix_key_mismatch";
+      reason: "claim_lost" | "config_unavailable" | "psp_unavailable" | "psp_timeout" | "not_refunded" | "pix_key_mismatch";
     };
 
 type SettleRpcResult = {
@@ -707,7 +715,18 @@ export async function verifyAndSettlePixPass(
   }
 
   const claimed = await claimPixPassSync(admin, pass.txid);
-  if (!claimed) return { outcome: "not_verified", reason: "claim_lost" };
+  if (!claimed) {
+    // Claim perdido: outra entrega (retentativa do webhook, polling ou
+    // cron) pode já ter dado baixa. Re-ler o passe: se já está pago, a
+    // entrega atual é duplicata — não erro. Só quando continua pendente
+    // é que o claim perdido significa "outro processo está verificando".
+    const fresh = await findPixPassByTxid(admin, pass.txid);
+    if (fresh?.status === "paid") return { outcome: "duplicate" };
+    if (fresh && fresh.status !== "pending") {
+      return { outcome: "ignored", reason: `status_${fresh.status}` };
+    }
+    return { outcome: "not_verified", reason: "claim_lost" };
+  }
 
   const credentials = await loadPspAccessToken(admin, pass);
   if (!credentials) {
@@ -721,8 +740,9 @@ export async function verifyAndSettlePixPass(
       accessToken: credentials.accessToken,
       pspPaymentId: pass.psp_payment_id,
     });
-    // Timeout curto (Fase 3, item 17 — M10): só a reconexão passa
-    // verifyTimeoutMs — o portal não pode travar esperando o PSP. A
+    // Timeout curto (Fase 3, item 17 — M10): a reconexão e o webhook
+    // passam verifyTimeoutMs — o portal não pode travar esperando o PSP
+    // e a rota de webhook tem que responder em menos de 10 s. A
     // consulta continua em segundo plano no adapter (o próprio abort
     // de 30 s dele vale); o cron/polling confirmam depois.
     check = options?.verifyTimeoutMs
@@ -1050,6 +1070,7 @@ async function refundPixPassByPaymentId(
 export async function verifyAndRefundPixPass(
   admin: any,
   pass: PixPassRow,
+  options?: { verifyTimeoutMs?: number },
 ): Promise<RefundPixPassOutcome> {
   if (pass.status !== "paid" && pass.status !== "pending") {
     return { outcome: "ignored", reason: `status_${pass.status}` };
@@ -1059,7 +1080,16 @@ export async function verifyAndRefundPixPass(
   }
 
   const claimed = await claimPixPassSync(admin, pass.txid);
-  if (!claimed) return { outcome: "not_verified", reason: "claim_lost" };
+  if (!claimed) {
+    // Mesmo re-ler do settle: retentativa que chega com o claim preso
+    // por outra entrega e o passe já estornado é duplicata, não erro.
+    const fresh = await findPixPassByTxid(admin, pass.txid);
+    if (fresh?.status === "refunded") return { outcome: "duplicate" };
+    if (fresh && fresh.status !== "paid" && fresh.status !== "pending") {
+      return { outcome: "ignored", reason: `status_${fresh.status}` };
+    }
+    return { outcome: "not_verified", reason: "claim_lost" };
+  }
 
   const credentials = await loadPspAccessToken(admin, pass);
   if (!credentials) {
@@ -1069,11 +1099,25 @@ export async function verifyAndRefundPixPass(
   let check: PixPaymentCheck;
   try {
     const adapter = getPixPspAdapter(credentials.adapterProvider);
-    check = await adapter.verifyPayment({
+    const verifyPromise = adapter.verifyPayment({
       accessToken: credentials.accessToken,
       pspPaymentId: pass.psp_payment_id,
     });
+    // Mesmo teto do settle: o webhook passa verifyTimeoutMs (5 s) para
+    // responder ao PSP em menos de 10 s; sem ele, a consulta lenta do
+    // adapter (30 s) segurava a resposta e o PSP reenviava o evento.
+    check = options?.verifyTimeoutMs
+      ? await Promise.race([
+          verifyPromise,
+          new Promise<never>((_resolve, reject) =>
+            setTimeout(() => reject(new Error("pix_verify_timeout")), options.verifyTimeoutMs),
+          ),
+        ])
+      : await verifyPromise;
   } catch (error) {
+    if (error instanceof Error && error.message === "pix_verify_timeout") {
+      return { outcome: "not_verified", reason: "psp_timeout" };
+    }
     console.error("[pix-pass] PSP refund verify error:", error);
     return { outcome: "not_verified", reason: "psp_unavailable" };
   }
@@ -1088,6 +1132,86 @@ export async function verifyAndRefundPixPass(
     return { outcome: "not_verified", reason: "pix_key_mismatch" };
   }
   return refundPixPassByPaymentId(admin, pass);
+}
+
+// ---------------------------------------------------------------------------
+// Processamento da entrega de webhook (migração do webhook)
+// ---------------------------------------------------------------------------
+
+/** Resultado do processamento de uma entrega, no vocabulário da tabela
+ * `wifi_pix_webhook_events.processing_result`. */
+export type PixWebhookProcessingResult = "applied" | "duplicate" | "ignored" | "error";
+
+/**
+ * Migração do webhook — gatilho + consulta ao PSP + baixa/settle.
+ *
+ * O evento do PSP é SÓ o gatilho: ele localiza o passe (pelo id da
+ * cobrança no PSP, com fallback pelo txid) e a prova vem da API oficial
+ * do PSP (`verifyAndSettlePixPass` / `verifyAndRefundPixPass`, com claim
+ * atômico de 30 s e baixa idempotente via `settle_pix_pass`). Um payload
+ * forjado — ou um evento que o PSP não confirma — nunca baixa nada.
+ *
+ * - Idempotência: o mesmo txid entregue duas vezes só baixa uma vez. A
+ *   segunda entrega vira `duplicate`: ou a RPC devolve `duplicate`, ou
+ *   o passe já está `paid`/`refunded` quando a entrega é processada, ou
+ *   o claim perdido re-lê o passe já baixado.
+ * - Resposta rápida: a consulta ao PSP tem teto de
+ *   `PIX_WEBHOOK_VERIFY_TIMEOUT_MS` (5 s) — a rota responde ao PSP em
+ *   menos de 10 s no pior caso. PSP lento vira `error` no log e o
+ *   pg_cron de 1 min confirma a venda depois (fallback intacto).
+ * - EFI segue fora: a rota rejeita `efi` com 400 antes de chegar aqui.
+ */
+export async function processPixWebhookEvent(
+  admin: any,
+  provider: PixPspProvider,
+  event: NormalizedPixEvent,
+  options?: { verifyTimeoutMs?: number },
+): Promise<PixWebhookProcessingResult> {
+  const verifyTimeoutMs = options?.verifyTimeoutMs ?? PIX_WEBHOOK_VERIFY_TIMEOUT_MS;
+  const pass =
+    (await findPixPassByPspPaymentId(admin, provider, event.pspPaymentId)) ??
+    (event.txid ? await findPixPassByTxid(admin, event.txid) : null);
+  if (!pass) return "ignored";
+
+  if (event.status === "refunded") {
+    const refunded = await verifyAndRefundPixPass(admin, pass, { verifyTimeoutMs });
+    if (refunded.outcome === "refunded") return "applied";
+    if (refunded.outcome === "duplicate") return "duplicate";
+    if (refunded.outcome === "ignored" && refunded.reason === "status_refunded") {
+      return "duplicate";
+    }
+    if (
+      refunded.outcome === "not_verified" &&
+      (refunded.reason === "psp_unavailable" ||
+        refunded.reason === "config_unavailable" ||
+        refunded.reason === "psp_timeout")
+    ) {
+      return "error";
+    }
+    return "ignored";
+  }
+
+  const settled = await verifyAndSettlePixPass(admin, pass, {
+    source: "webhook",
+    verifyTimeoutMs,
+  });
+  if (settled.outcome === "applied" || settled.outcome === "refunded") return "applied";
+  if (settled.outcome === "duplicate") return "duplicate";
+  if (
+    settled.outcome === "ignored" &&
+    (settled.reason === "status_paid" || settled.reason === "status_refunded")
+  ) {
+    return "duplicate";
+  }
+  if (
+    settled.outcome === "not_verified" &&
+    (settled.reason === "psp_unavailable" ||
+      settled.reason === "config_unavailable" ||
+      settled.reason === "psp_timeout")
+  ) {
+    return "error";
+  }
+  return "ignored";
 }
 
 // ---------------------------------------------------------------------------
