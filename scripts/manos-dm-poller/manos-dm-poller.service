@@ -1,0 +1,16 @@
+[Unit]
+Description=ManosTech Caixa Extra — poller de DM (PR 2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/manos/dm-poller/poller.py
+EnvironmentFile=/etc/manos/dm-poller.env
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

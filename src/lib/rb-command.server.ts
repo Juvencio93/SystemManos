@@ -1,4 +1,9 @@
 import { assignmentCleanupScript } from "./rb-assignment.server";
+import {
+  buildPixDmFallbackScript,
+  loadStalePixDmRequestForFallback,
+  markPixDmRequestFallbackSent,
+} from "./pix-dm.server";
 import { assignmentAllowsAccess, type InventoryDevice } from "./rb-inventory";
 import { macBypassCommand } from "./mac-bypass-script.server";
 import { hotspotSyncAckSignature } from "./hotspot-router-auth";
@@ -362,6 +367,28 @@ export async function buildHotspotCommand(
     return '/system script set [find where name="MANOS-HEARTBEAT"] comment=""\n';
   }
 
+  // PR 2 — última rede do DM: o pedido ficou pendente há mais de 2 min
+  // (poller da VPS fora) e a sessão de cortesia pode seguir viva. O
+  // bloco remove a sessão ativa PELO USUÁRIO da cortesia: a sessão paga
+  // nasce com outro mt_ (o remove é no-op quando o portal já virou) e,
+  // se a sessão ainda for a cortesia, ela morre e o portal re-autentica
+  // pago. Dispara 1× por pedido (status → fallback_sent). A limpeza de
+  // host NÃO vai aqui: a bancada provou que o host retido não bloqueia
+  // a volta, e remover o host pelo MAC arriscaria a sessão paga.
+  let dmFallbackScript = "";
+  try {
+    const staleDm = await loadStalePixDmRequestForFallback(db, device.id, nowMs);
+    if (staleDm) {
+      const script = buildPixDmFallbackScript(staleDm);
+      if (script && (await markPixDmRequestFallbackSent(db, staleDm.id))) {
+        dmFallbackScript = script;
+      }
+    }
+  } catch (error) {
+    console.error("[rb-command] DM fallback error:", error);
+  }
+  if (!includeRefresh && dmFallbackScript) return dmFallbackScript;
+
   const pending = syncPending(device, nowMs);
   const statusPending = Boolean(device.router_status_requested_at && device.router_status_applied_at !== device.router_status_requested_at);
   const blocked = !assignmentAllowsAccess(device as InventoryDevice);
@@ -412,5 +439,5 @@ export async function buildHotspotCommand(
   } catch {
     macBypass = "";
   }
-  return `${schedulerIntervalCommand()}${radiusCommand}${includeLogin ? hotspotLoginFileSyncCommand() : ""}${statusCommand(blocked)}${firewallCheck}${confirmation}${macBypass}`;
+  return `${schedulerIntervalCommand()}${radiusCommand}${includeLogin ? hotspotLoginFileSyncCommand() : ""}${statusCommand(blocked)}${firewallCheck}${confirmation}${macBypass}${dmFallbackScript}`;
 }
