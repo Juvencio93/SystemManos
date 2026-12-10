@@ -13,6 +13,10 @@ import {
   formatRescueCode,
   formatSecondsLeft,
   normalizeRescueCode,
+  PAID_PORTAL_POLL_INTERVAL_MS,
+  PAID_PORTAL_RELEASE_DELAY_MS,
+  shouldAutoConnectPaid,
+  shouldSkipSuccessChain,
 } from "./pix-portal";
 
 describe("formatPaidPlanDuration", () => {
@@ -108,5 +112,46 @@ describe("normalizeRescueCode / formatRescueCode (trava 3)", () => {
   it("formata para exibição com traço no meio", () => {
     expect(formatRescueCode("K7M9P2X4")).toBe("K7M9-P2X4");
     expect(formatRescueCode(null)).toBe("");
+  });
+});
+
+describe("shouldAutoConnectPaid (PR 1 — auto-handoff ao reabrir com passe pago)", () => {
+  const loginOnly = "http://192.168.88.1/login";
+
+  it("tenta o login sozinho quando há passe ativo e link-login-only", () => {
+    expect(shouldAutoConnectPaid(true, loginOnly)).toBe(true);
+  });
+
+  it("não tenta sem passe ativo, mesmo com link-login-only", () => {
+    expect(shouldAutoConnectPaid(false, loginOnly)).toBe(false);
+  });
+
+  it("não tenta sem link-login-only: não há para onde navegar", () => {
+    expect(shouldAutoConnectPaid(true, null)).toBe(false);
+    expect(shouldAutoConnectPaid(true, "")).toBe(false);
+  });
+});
+
+describe("shouldSkipSuccessChain (volta do app do banco já pago)", () => {
+  it("pula a contagem quando a cortesia já expirou (nada para trocar)", () => {
+    expect(shouldSkipSuccessChain(false)).toBe(true);
+  });
+
+  it("mantém a contagem com a cortesia ativa (o cliente vê o resgate antes)", () => {
+    expect(shouldSkipSuccessChain(true)).toBe(false);
+  });
+});
+
+describe("constantes de tempo do portal pago (PR 1)", () => {
+  it("polling leve de 3–5 s para detectar o pago enquanto aberto", () => {
+    expect(PAID_PORTAL_POLL_INTERVAL_MS).toBeGreaterThanOrEqual(3000);
+    expect(PAID_PORTAL_POLL_INTERVAL_MS).toBeLessThanOrEqual(5000);
+    expect(PAID_PORTAL_POLL_INTERVAL_MS).toBe(4000);
+  });
+
+  it("tela 'liberando' visível o bastante para ler, sem enrolar", () => {
+    expect(PAID_PORTAL_RELEASE_DELAY_MS).toBeGreaterThanOrEqual(500);
+    expect(PAID_PORTAL_RELEASE_DELAY_MS).toBeLessThanOrEqual(1500);
+    expect(PAID_PORTAL_RELEASE_DELAY_MS).toBe(800);
   });
 });

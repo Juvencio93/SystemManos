@@ -10,6 +10,11 @@ describe("assignment cleanup script", () => {
     expect(script).not.toContain(":error");
     expect(script).toContain('[/ip hotspot find where name="hotspot1"]');
     expect(script).toContain('[/ip hotspot profile find where name="hsprof1"]');
+    // PR 1: a limpeza de atribuição NÃO pode resetar o login-by para o
+    // desenho antigo — senão a próxima transferência desfaz o kit.
+    expect(script).toContain("login-by=mac,http-chap,http-pap");
+    expect(script).toContain("mac-auth-mode=mac-as-username-and-password");
+    expect(script).not.toContain("login-by=http-chap,http-pap");
     expect(script).toContain('on-error={ :log warning "Manos Tech login page fetch failed; will retry" }');
     expect(script).toContain('on-error={ :log warning "Manos Tech alogin page fetch failed; will retry" }');
     expect(script).toContain("MANOS-HEARTBEAT");

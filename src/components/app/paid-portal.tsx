@@ -48,6 +48,8 @@ import {
   formatPaidPlanSpeed,
   formatRescueCode,
   formatSecondsLeft,
+  PAID_PORTAL_POLL_INTERVAL_MS,
+  PAID_PORTAL_RELEASE_DELAY_MS,
   restoreSavedQr,
   shouldAutoConnectPaid,
   shouldSkipSuccessChain,
@@ -55,8 +57,6 @@ import {
   type SavedPixQr,
 } from "@/lib/pix-portal";
 import type { PaidPortalData, PaidPortalPlan } from "@/lib/portal.functions";
-
-const POLL_INTERVAL_MS = 4000;
 
 const LGPD_NOTICE =
   "Para liberar seu acesso, guardamos o identificador do aparelho (MAC), o IP, a hora e o código da compra. Esses dados servem só para executar o acesso que você contratou e para a guarda obrigatória do registro de conexão por 12 meses (Lei 12.965/2014 — Marco Civil da Internet). Nada vai para marketing e você não vira contato da empresa.";
@@ -259,6 +259,15 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
   const [verifying, setVerifying] = useState(false);
   const [chainIn, setChainIn] = useState<number | null>(null);
   const [connecting, setConnecting] = useState(false);
+  // PR 1 — tela "Pagamento confirmado — liberando": a troca para a
+  // velocidade cheia mostra o estado antes de navegar para a RB.
+  const [releasing, setReleasing] = useState(false);
+  const releaseTimer = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (releaseTimer.current !== null) window.clearTimeout(releaseTimer.current);
+    };
+  }, []);
   // Fluxo prático (06/12): a falha da reconexão do já-pago aparece NA
   // TELA (não some como toast) — quase sempre a saída é desligar e
   // ligar o Wi-Fi (a mensagem do servidor já diz isso).
@@ -421,7 +430,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     if ((view !== "qr" && view !== "waiting") || !pollTxid) return;
     const timer = window.setInterval(() => {
       void refreshStatus(pollTxid, false, true);
-    }, POLL_INTERVAL_MS);
+    }, PAID_PORTAL_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [view, pollTxid, refreshStatus]);
 
@@ -485,6 +494,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
   }, [view]);
 
   const switchToFullSpeed = useCallback(() => {
+    if (releasing) return;
     if (!loginOnlyUrl) {
       toast.error("Não consegui encontrar o endereço local da rede. Desligue e ligue o Wi-Fi e tente de novo.");
       return;
@@ -494,10 +504,16 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       toast.error("Não consegui encontrar o endereço local da rede. Desligue e ligue o Wi-Fi e tente de novo.");
       return;
     }
-    // Logout → login local na RB (trava 1): derruba a sessão de cortesia
-    // 2M e abre a sessão cheia. O retorno cativo reconecta sozinho.
-    window.location.replace(logoutUrl);
-  }, [loginOnlyUrl]);
+    // PR 1 — primeiro mostra "Pagamento confirmado — liberando" e só
+    // depois navega: sem esse respiro o cliente caía direto na página
+    // da RB sem nenhum feedback da troca. Logout → login local na RB
+    // (trava 1): derruba a sessão de cortesia 2M e abre a sessão cheia.
+    // O retorno cativo reconecta sozinho.
+    setReleasing(true);
+    releaseTimer.current = window.setTimeout(() => {
+      window.location.replace(logoutUrl);
+    }, PAID_PORTAL_RELEASE_DELAY_MS);
+  }, [loginOnlyUrl, releasing]);
 
   async function connectPaid(txid: string, mode: "direct" | "logout") {
     if (!mac) {
@@ -1190,7 +1206,27 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
             </Card>
           )}
 
-          {view === "success" && success && (
+          {/* PR 1 — "Pagamento confirmado — liberando": a troca para a
+              velocidade cheia é visível antes da navegação para a RB. */}
+          {view === "success" && releasing && (
+            <Card className={`overflow-hidden ${theme.cardClass}`} style={theme.cardStyle}>
+              <CardContent className="space-y-6 p-8 text-center">
+                <div className="mx-auto flex size-20 items-center justify-center rounded-full bg-primary/10 ring-1 ring-primary/20">
+                  <Loader2 className="size-10 animate-spin text-primary" />
+                </div>
+                <div className="space-y-2">
+                  <h2 className="font-display text-2xl font-bold text-[color:var(--portal-text)]">
+                    Pagamento confirmado — liberando
+                  </h2>
+                  <p className="text-sm text-[color:var(--portal-muted)]">
+                    Trocando sua conexão para a velocidade cheia. Só um instante…
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {view === "success" && success && !releasing && (
             <Card className={`overflow-hidden ${theme.cardClass}`} style={theme.cardStyle}>
               <CardContent className="space-y-6 p-8 text-center">
                 <div className="mx-auto flex size-20 items-center justify-center rounded-full bg-primary/10 ring-1 ring-primary/20">
