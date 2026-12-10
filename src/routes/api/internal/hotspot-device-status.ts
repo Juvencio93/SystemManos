@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { authenticatedUserId, canManageHotspotDevice } from "@/lib/hotspot-admin-auth";
+import { applyHotspotUnitFilter } from "@/lib/billing-unit";
 
 const bodySchema = z.object({
   routerIdentity: z.string().trim().regex(/^MT-[A-Z0-9-]{6,48}$/),
@@ -79,11 +80,14 @@ export const Route = createFileRoute("/api/internal/hotspot-device-status")({
 
         let nextStatus = "blocked";
         if (parsed.data.blocked === false) {
-          let configQuery = (supabaseAdmin as any)
-            .from("hotspot_configs")
-            .select("status,is_active")
-            .eq("company_id", device.company_id);
-          configQuery = device.branch_id ? configQuery.eq("branch_id", device.branch_id) : configQuery.is("branch_id", null);
+          // Convenção do hotspot: o device da Sede tem `branch_id NULL`.
+          const configQuery = applyHotspotUnitFilter(
+            (supabaseAdmin as any)
+              .from("hotspot_configs")
+              .select("status,is_active"),
+            device.company_id,
+            device.branch_id ?? null,
+          );
           const { data: config, error: configError } = await configQuery.maybeSingle();
           if (configError) return new Response("Could not read device policy", { status: 500 });
           nextStatus = config?.status === "operational" && config.is_active ? "operational" : "awaiting_homologation";

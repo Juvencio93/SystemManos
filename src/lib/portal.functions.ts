@@ -19,6 +19,7 @@ import {
 } from "@/lib/hotspot-access.server";
 import { normalizeUrl } from "@/lib/url-utils";
 import { getPortalPixMode, assertFreePortalMode, type PaidModeSource } from "@/lib/pix-radius.server";
+import { applyHotspotUnitFilter } from "@/lib/billing-unit";
 import { nextFreeAt as computeNextFreeAt } from "@/lib/pix-paid-mode";
 import {
   findActivePixPassForMac,
@@ -190,6 +191,7 @@ async function getPaidPortalData(
   const { data: plansData } = await admin
     .from("wifi_paid_plans")
     .select("id, name, duration_minutes, amount_cents, download_kbps, upload_kbps")
+    .eq("company_id", target.companyId)
     .eq("branch_id", branchId)
     .eq("is_active", true)
     .order("amount_cents", { ascending: true });
@@ -206,7 +208,8 @@ async function getPaidPortalData(
 
   let activePaidPass: PaidPortalData["activePaidPass"] = null;
   if (mac) {
-    let pass: PixPassRow | null = await findActivePixPassForMac(admin, branchId, mac, now);
+    const unit = { companyId: target.companyId, branchId };
+    let pass: PixPassRow | null = await findActivePixPassForMac(admin, unit, mac, now);
     if (!pass) {
       // Confirmação automática (PR #267): sem passe pago, pode haver um
       // passe pendente que já foi pago no banco — a página do portal
@@ -220,14 +223,14 @@ async function getPaidPortalData(
       // polling confirmam depois. Se o PSP falhar, o portal segue normal
       // mostrando os planos — nada trava.
       try {
-        const pendings = await findRecentPendingPixPassesForMac(admin, branchId, mac, now);
+        const pendings = await findRecentPendingPixPassesForMac(admin, unit, mac, now);
         for (const pending of pendings) {
           const outcome = await verifyAndSettlePixPass(admin, pending, {
             source: "reconnect",
             verifyTimeoutMs: PIX_PASS_RECONNECT_VERIFY_TIMEOUT_MS,
           });
           if (outcome.outcome === "applied" || outcome.outcome === "duplicate") {
-            pass = await findActivePixPassForMac(admin, branchId, mac, now);
+            pass = await findActivePixPassForMac(admin, unit, mac, now);
             break;
           }
         }
@@ -404,15 +407,15 @@ export const submitPortalLead = createServerFn({ method: "POST" })
     // MikroTik is released by a short-lived credential that FreeRADIUS validates
     // through the private API. No router or RADIUS secret is ever sent to browser.
     if (hotspotData.mac && hotspotData.ip && target.kind !== "event") {
-      let hotspotQuery = supabaseAdmin
-        .from("hotspot_configs")
-        .select("vendor, config, checkin_limit, checkin_block_minutes")
-        .eq("company_id", target.companyId);
-
-      hotspotQuery =
-        target.kind === "branch"
-          ? hotspotQuery.eq("branch_id", target.id)
-          : hotspotQuery.is("branch_id", null);
+      // Convenção do hotspot: empresa → `branch_id NULL` (a Sede). O
+      // ternário vive só em `applyHotspotUnitFilter`.
+      const hotspotQuery = applyHotspotUnitFilter(
+        supabaseAdmin
+          .from("hotspot_configs")
+          .select("vendor, config, checkin_limit, checkin_block_minutes"),
+        target.companyId,
+        target.kind === "branch" ? target.id : null,
+      );
 
       const { data: hotspot } = (await hotspotQuery.maybeSingle()) as {
         data: { vendor: HotspotVendor; config: Json; checkin_limit?: number | null; checkin_block_minutes?: number | null } | null;

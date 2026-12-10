@@ -17,9 +17,19 @@ const COMPANY_ID = "00000000-0000-4000-8000-000000000001";
 const BRANCH_ID = "00000000-0000-4000-8000-000000000002";
 
 type Row = Record<string, unknown>;
-type Scope = { companyId: string; branchId: string | null; role: "matriz" };
+type Scope = {
+  companyId: string;
+  branchId: string | null;
+  role: "matriz";
+  billingUnit: { companyId: string; branchId: string; isHeadquarters: boolean } | null;
+};
 
-const SCOPE: Scope = { companyId: COMPANY_ID, branchId: BRANCH_ID, role: "matriz" };
+const SCOPE: Scope = {
+  companyId: COMPANY_ID,
+  branchId: BRANCH_ID,
+  role: "matriz",
+  billingUnit: { companyId: COMPANY_ID, branchId: BRANCH_ID, isHeadquarters: true },
+};
 
 // Builder mínimo do Supabase: só o que o seed usa (select/eq/insert/
 // maybeSingle/single + await), com a unicidade real da tabela
@@ -298,6 +308,7 @@ describe("seedDefaultPaidPlans", () => {
       companyId: COMPANY_ID,
       branchId: null,
       role: "matriz",
+      billingUnit: null,
     });
 
     expect(created).toBe(0);

@@ -33,6 +33,10 @@
 
 import { randomBytes } from "node:crypto";
 
+import {
+  applyBillingUnitFilter,
+  type BillingUnitRef,
+} from "@/lib/billing-unit";
 import { decryptSecret } from "@/lib/crypto.server";
 import {
   getPixPspAdapter,
@@ -290,14 +294,14 @@ export async function findPixPassByPspPaymentId(
  */
 export async function findActivePixPassForMac(
   admin: any,
-  branchId: string,
+  unit: BillingUnitRef,
   mac: string,
   now: Date = new Date(),
 ): Promise<PixPassRow | null> {
-  const { data, error } = await admin
-    .from("wifi_paid_passes")
-    .select(PIX_PASS_COLUMNS)
-    .eq("branch_id", branchId)
+  const { data, error } = await applyBillingUnitFilter(
+    admin.from("wifi_paid_passes").select(PIX_PASS_COLUMNS),
+    unit,
+  )
     .eq("mac_address", mac)
     .eq("status", "paid")
     .gt("expires_at", now.toISOString())
@@ -316,15 +320,15 @@ export async function findActivePixPassForMac(
  */
 export async function findRecentPendingPixPassesForMac(
   admin: any,
-  branchId: string,
+  unit: BillingUnitRef,
   mac: string,
   now: Date = new Date(),
 ): Promise<PixPassRow[]> {
   const since = new Date(now.getTime() - 2 * 60 * 60 * 1000).toISOString();
-  const { data, error } = await admin
-    .from("wifi_paid_passes")
-    .select(PIX_PASS_COLUMNS)
-    .eq("branch_id", branchId)
+  const { data, error } = await applyBillingUnitFilter(
+    admin.from("wifi_paid_passes").select(PIX_PASS_COLUMNS),
+    unit,
+  )
     .eq("mac_address", mac)
     .eq("status", "pending")
     .gte("created_at", since)
@@ -336,23 +340,22 @@ export async function findRecentPendingPixPassesForMac(
 
 export async function findRecentPendingPixPassForMac(
   admin: any,
-  branchId: string,
+  unit: BillingUnitRef,
   mac: string,
   now: Date = new Date(),
 ): Promise<PixPassRow | null> {
-  const passes = await findRecentPendingPixPassesForMac(admin, branchId, mac, now);
+  const passes = await findRecentPendingPixPassesForMac(admin, unit, mac, now);
   return passes[0] ?? null;
 }
 
 export async function findBranchPixConfig(
   admin: any,
-  branchId: string,
+  unit: BillingUnitRef,
 ): Promise<BranchPixConfigRow | null> {
-  const { data, error } = await admin
-    .from("branch_pix_configs")
-    .select(PIX_CONFIG_COLUMNS)
-    .eq("branch_id", branchId)
-    .maybeSingle();
+  const { data, error } = await applyBillingUnitFilter(
+    admin.from("branch_pix_configs").select(PIX_CONFIG_COLUMNS),
+    unit,
+  ).maybeSingle();
   if (error) throw error;
   return (data as BranchPixConfigRow | null) ?? null;
 }
@@ -378,7 +381,7 @@ export type StuckPendingPixPass = {
  */
 export async function findStuckPendingPixPasses(
   admin: any,
-  branchId: string,
+  unit: BillingUnitRef,
   config: {
     psp_provider: PixPspProvider | string | null;
     status: string;
@@ -388,10 +391,10 @@ export async function findStuckPendingPixPasses(
   const since = new Date(
     Date.now() - PIX_PASS_SETTLE_WINDOW_HOURS * 60 * 60 * 1000,
   ).toISOString();
-  const { data, error } = await admin
-    .from("wifi_paid_passes")
-    .select("txid, plan_name, amount_cents, created_at, psp_provider")
-    .eq("branch_id", branchId)
+  const { data, error } = await applyBillingUnitFilter(
+    admin.from("wifi_paid_passes").select("txid, plan_name, amount_cents, created_at, psp_provider"),
+    unit,
+  )
     .eq("status", "pending")
     .gte("created_at", since)
     .order("created_at", { ascending: false })
@@ -428,11 +431,11 @@ export async function findStuckPendingPixPasses(
  * exportada do .functions.ts (lição do item 13). */
 export async function assertPlanAmountForBranch(
   admin: any,
-  branchId: string | null,
+  unit: BillingUnitRef | null,
   amountCents: number,
 ): Promise<void> {
-  if (!branchId) return;
-  const config = await findBranchPixConfig(admin, branchId);
+  if (!unit) return;
+  const config = await findBranchPixConfig(admin, unit);
   if (!config?.psp_provider) return;
   const message = validatePlanAmountForPsp(config.psp_provider, amountCents);
   if (message) throw new Error(message);
@@ -614,7 +617,10 @@ async function loadPspAccessToken(
   admin: any,
   pass: PixPassRow,
 ): Promise<{ adapterProvider: PixPspProvider; accessToken: string; pixKey: string | null } | null> {
-  const config = await findBranchPixConfig(admin, pass.branch_id);
+  const config = await findBranchPixConfig(admin, {
+    companyId: pass.company_id,
+    branchId: pass.branch_id,
+  });
   if (!config || config.status !== "active" || !config.access_token_encrypted) {
     return null;
   }

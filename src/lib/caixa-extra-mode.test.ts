@@ -22,9 +22,21 @@ const COMPANY_ID = "00000000-0000-4000-8000-000000000001";
 const BRANCH_ID = "00000000-0000-4000-8000-000000000002";
 
 type Row = Record<string, unknown>;
-type Scope = { companyId: string; branchId: string | null; role: "matriz" };
+type Scope = {
+  companyId: string;
+  branchId: string | null;
+  role: "matriz";
+  billingUnit: { companyId: string; branchId: string; isHeadquarters: boolean } | null;
+};
 
-const SCOPE: Scope = { companyId: COMPANY_ID, branchId: BRANCH_ID, role: "matriz" };
+const SCOPE: Scope = {
+  companyId: COMPANY_ID,
+  branchId: BRANCH_ID,
+  role: "matriz",
+  billingUnit: { companyId: COMPANY_ID, branchId: BRANCH_ID, isHeadquarters: true },
+};
+
+const UNIT = { companyId: COMPANY_ID, branchId: BRANCH_ID };
 
 // Builder mínimo do Supabase: só o que os helpers do Caixa Extra usam
 // (select/eq/is/neq/insert/update/maybeSingle/single + await).
@@ -196,20 +208,20 @@ describe("assertPlanAmountForBranch com LynxPix ativa (Fase 3 — M11)", () => {
 
   it("plano de R$ 1,00 é recusado na hora de salvar, não só no QR", async () => {
     await expect(
-      assertPlanAmountForBranch(fakeAdmin, BRANCH_ID, 100),
+      assertPlanAmountForBranch(fakeAdmin, UNIT, 100),
     ).rejects.toThrow("2,00");
   });
 
   it("plano de R$ 2,00 (o mínimo) passa", async () => {
     await expect(
-      assertPlanAmountForBranch(fakeAdmin, BRANCH_ID, 200),
+      assertPlanAmountForBranch(fakeAdmin, UNIT, 200),
     ).resolves.toBeUndefined();
   });
 
   it("sem config de recebimento, nada a validar", async () => {
     db.branch_pix_configs.length = 0;
     await expect(
-      assertPlanAmountForBranch(fakeAdmin, BRANCH_ID, 100),
+      assertPlanAmountForBranch(fakeAdmin, UNIT, 100),
     ).resolves.toBeUndefined();
   });
 });

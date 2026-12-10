@@ -17,6 +17,7 @@ import {
   PIX_WEBHOOK_WINDOW_SECONDS,
 } from "@/lib/pix-pass.server";
 import { getPixPspAdapter, isPixPspProvider, verifyLynxWebhookSignature } from "@/lib/pix-psp";
+import { resolveBillingUnit } from "@/lib/billing-unit";
 
 function textResponse(message: string, status: number) {
   return new Response(message, {
@@ -77,7 +78,21 @@ export const Route = createFileRoute("/api/public/pix-pass-webhook/$provider/$br
             return textResponse("Provedor ou filial inválidos.", 400);
           }
 
-          const config = await findBranchPixConfig(admin, branchId);
+          // A unidade de cobrança é (empresa, filial da URL): a config
+          // do PSP é lida com escopo de empresa — filial desconhecida
+          // continua 404 como antes.
+          const { data: branch } = await admin
+            .from("branches")
+            .select("id, company_id")
+            .eq("id", branchId)
+            .maybeSingle();
+          const unit = branch
+            ? await resolveBillingUnit(admin, {
+                companyId: branch.company_id,
+                branchId: branch.id,
+              })
+            : null;
+          const config = unit ? await findBranchPixConfig(admin, unit) : null;
           if (!config) {
             return textResponse("Configuração de recebimento não encontrada.", 404);
           }

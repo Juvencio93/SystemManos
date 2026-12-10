@@ -4,6 +4,7 @@ import { z } from "zod";
 import { decryptSecret } from "@/lib/crypto.server";
 import {
   consumePixRateLimit,
+  findBranchPixConfig,
   generatePixTxid,
   getPixClientIp,
   isReusablePendingPixPass,
@@ -18,6 +19,7 @@ import {
   PIX_PASS_LEIGO_ERRORS,
   PIX_PASS_QR_MINUTES,
 } from "@/lib/pix-pass.server";
+import { resolveBillingUnit } from "@/lib/billing-unit";
 import { getPixPspAdapter, isPixPspProvider, lynxPixModeFromKey } from "@/lib/pix-psp";
 import { validatePixCreateHandoff } from "@/lib/pix-grant.server";
 
@@ -108,28 +110,47 @@ export const Route = createFileRoute("/api/pix-pass/create")({
             });
           }
 
+          // A unidade de cobrança é (empresa da filial, filial do corpo):
+          // sem ela (filial desconhecida) não há plano nem config para
+          // vender — 400 `planUnavailable` como antes.
+          const { data: branchRow } = await admin
+            .from("branches")
+            .select("id, company_id")
+            .eq("id", branchId)
+            .maybeSingle();
+          const unit = branchRow
+            ? await resolveBillingUnit(admin, {
+                companyId: branchRow.company_id,
+                branchId: branchRow.id,
+              })
+            : null;
+          if (!unit) {
+            return jsonError(PIX_PASS_LEIGO_ERRORS.planUnavailable, 400);
+          }
+
           const { data: plan, error: planError } = await admin
             .from("wifi_paid_plans")
             .select(
               "id, company_id, branch_id, name, duration_minutes, amount_cents, download_kbps, upload_kbps, is_active",
             )
             .eq("id", planId)
-            .eq("branch_id", branchId)
+            .eq("company_id", unit.companyId)
+            .eq("branch_id", unit.branchId)
             .eq("is_active", true)
             .maybeSingle();
           if (planError || !plan) {
             return jsonError(PIX_PASS_LEIGO_ERRORS.planUnavailable, 400);
           }
 
-          const { data: config, error: configError } = await admin
-            .from("branch_pix_configs")
-            .select(
-              "id, company_id, branch_id, psp_provider, access_token_encrypted, pix_key, status",
-            )
-            .eq("branch_id", branchId)
-            .maybeSingle();
+          // Erro de leitura da config = venda indisponível (503), como
+          // antes — nunca 500 técnico para o visitante.
+          let config: Awaited<ReturnType<typeof findBranchPixConfig>> = null;
+          try {
+            config = await findBranchPixConfig(admin, unit);
+          } catch {
+            return jsonError(PIX_PASS_LEIGO_ERRORS.salesUnavailable, 503);
+          }
           if (
-            configError ||
             !config ||
             config.status !== "active" ||
             !isPixPspProvider(config.psp_provider) ||
@@ -172,7 +193,7 @@ export const Route = createFileRoute("/api/pix-pass/create")({
             const { data: branch } = await admin
               .from("branches")
               .select("document, name")
-              .eq("id", branchId)
+              .eq("id", unit.branchId)
               .maybeSingle();
             companyDocument = (branch as { document?: string | null } | null)?.document ?? null;
             companyName = (branch as { name?: string | null } | null)?.name ?? null;
@@ -180,7 +201,7 @@ export const Route = createFileRoute("/api/pix-pass/create")({
               const { data: company } = await admin
                 .from("companies")
                 .select("document, name")
-                .eq("id", plan.company_id)
+                .eq("id", unit.companyId)
                 .maybeSingle();
               companyDocument = (company as { document?: string | null } | null)?.document ?? null;
               companyName =
@@ -198,7 +219,8 @@ export const Route = createFileRoute("/api/pix-pass/create")({
             .select(
               "txid, pix_payload, pix_qr_image, qr_expires_at, plan_name, amount_cents, status",
             )
-            .eq("branch_id", branchId)
+            .eq("company_id", unit.companyId)
+            .eq("branch_id", unit.branchId)
             .eq("mac_address", mac)
             .eq("status", "pending")
             .gte("created_at", twoHoursAgo)
@@ -257,13 +279,18 @@ export const Route = createFileRoute("/api/pix-pass/create")({
             return jsonError(message, 503);
           }
 
-          const bandwidth = await resolvePaidPassBandwidth(admin, plan.company_id, branchId, plan);
+          const bandwidth = await resolvePaidPassBandwidth(
+            admin,
+            unit.companyId,
+            unit.branchId,
+            plan,
+          );
 
           const { data: pass, error: insertError } = await admin
             .from("wifi_paid_passes")
             .insert({
-              company_id: plan.company_id,
-              branch_id: branchId,
+              company_id: unit.companyId,
+              branch_id: unit.branchId,
               plan_id: plan.id,
               plan_name: plan.name,
               duration_minutes: plan.duration_minutes,

@@ -36,16 +36,32 @@ const SCHEDULE: PaidModeSchedule = {
 
 function fakeAdmin(row: Record<string, unknown> | null, shouldThrow = false) {
   return {
-    from: () => ({
-      select: () => ({
-        eq: () => ({
-          maybeSingle: async () => {
-            if (shouldThrow) throw new Error("db down");
-            return { data: row, error: null };
-          },
+    from: (table: string) => {
+      if (shouldThrow) throw new Error("db down");
+      if (table === "branches") {
+        // resolveBillingUnit por id: id/company_id/is_headquarters.
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: BRANCH_ID, company_id: COMPANY_ID, is_headquarters: true },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      return {
+        select: () => ({
+          // findBranchPixConfig: eq(company_id) + eq(branch_id).
+          eq: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: row, error: null }),
+            }),
+          }),
         }),
-      }),
-    }),
+      };
+    },
   };
 }
 

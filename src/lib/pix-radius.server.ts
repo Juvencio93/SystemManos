@@ -28,8 +28,16 @@
  * gratuita não atravessa a virada para o modo pago.
  */
 
+import {
+  resolveBillingUnit,
+  getHeadquartersBranchId,
+  type BillingUnitRef,
+} from "./billing-unit";
 import { resolvePaidMode, type PaidMode, type PaidModeSchedule } from "./pix-paid-mode";
 import { isPixPspProvider, type PixPspProvider } from "./pix-psp";
+
+/** Re-export: a sede agora vive em `billing-unit.ts` (P1). */
+export { getHeadquartersBranchId };
 
 /** Cortesia: 3 min, 2M/2M, Idle-Timeout 180 s (trava 1, §3.2/§6.2). */
 export const PIX_GRACE_SESSION_SECONDS = 180;
@@ -198,17 +206,20 @@ export function resolveBranchPixMode(
 export const BRANCH_PIX_MODE_COLUMNS =
   "id, company_id, branch_id, status, psp_provider, access_token_encrypted, manual_override, auto_schedule, timezone";
 
-/** Carrega a config de PIX da filial e resolve o modo (portal e RADIUS). */
+/** Carrega a config de PIX da unidade e resolve o modo (portal e RADIUS).
+ * Escopo obrigatório de empresa (P1): a chave do PSP é lida por
+ * (company_id, branch_id) — nunca só por branch_id. */
 export async function getBranchPixMode(
   admin: any,
-  branchId: string,
+  unit: BillingUnitRef,
   now: Date = new Date(),
 ): Promise<{ mode: PaidMode; config: BranchPixConfigForMode | null }> {
   try {
     const { data, error } = await admin
       .from("branch_pix_configs")
       .select(BRANCH_PIX_MODE_COLUMNS)
-      .eq("branch_id", branchId)
+      .eq("company_id", unit.companyId)
+      .eq("branch_id", unit.branchId)
       .maybeSingle();
     if (error || !data) return { mode: "gratis", config: null };
     const config = data as BranchPixConfigForMode;
@@ -216,32 +227,6 @@ export async function getBranchPixMode(
   } catch (error) {
     console.error("[pix-radius] branch pix mode error:", error);
     return { mode: "gratis", config: null };
-  }
-}
-
-/**
- * Filial sede (matriz) da empresa — a filial que representa a matriz
- * quando a empresa foi cadastrada sem filial separada. Fail-open: sem
- * sede ou erro de banco, devolve null e o portal segue gratuito.
- */
-export async function getHeadquartersBranchId(
-  admin: any,
-  companyId: string,
-): Promise<string | null> {
-  try {
-    const { data, error } = await admin
-      .from("branches")
-      .select("id")
-      .eq("company_id", companyId)
-      .eq("is_headquarters", true)
-      .order("created_at", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-    if (error || !data) return null;
-    return (data as { id: string }).id;
-  } catch (error) {
-    console.error("[pix-radius] headquarters branch error:", error);
-    return null;
   }
 }
 
@@ -281,17 +266,18 @@ export async function getPortalPixMode(
   target: { kind: string; id: string; companyId: string },
   now: Date = new Date(),
 ): Promise<{ mode: PaidMode; branchId: string | null; config: BranchPixConfigForMode | null; paidSource: PaidModeSource }> {
-  if (target.kind === "branch") {
-    const { mode, config } = await getBranchPixMode(admin, target.id, now);
-    return { mode, branchId: target.id, config, paidSource: paidSourceFor(mode, config) };
+  if (target.kind !== "branch" && target.kind !== "company") {
+    return { mode: "gratis", branchId: null, config: null, paidSource: null };
   }
-  if (target.kind === "company") {
-    const branchId = await getHeadquartersBranchId(admin, target.companyId);
-    if (!branchId) return { mode: "gratis", branchId: null, config: null, paidSource: null };
-    const { mode, config } = await getBranchPixMode(admin, branchId, now);
-    return { mode, branchId, config, paidSource: paidSourceFor(mode, config) };
-  }
-  return { mode: "gratis", branchId: null, config: null, paidSource: null };
+  // A unidade de cobrança é a mesma nos dois alvos: filial → ela mesma;
+  // empresa → a filial sede. Sem unidade (empresa sem sede), GRÁTIS.
+  const unit = await resolveBillingUnit(admin, {
+    companyId: target.companyId,
+    branchId: target.kind === "branch" ? target.id : null,
+  });
+  if (!unit) return { mode: "gratis", branchId: null, config: null, paidSource: null };
+  const { mode, config } = await getBranchPixMode(admin, unit, now);
+  return { mode, branchId: unit.branchId, config, paidSource: paidSourceFor(mode, config) };
 }
 
 /**

@@ -1,11 +1,14 @@
 import { grantMatchesAssignment } from "./rb-inventory";
+import {
+  applyHotspotUnitFilter,
+  resolveBillingUnit,
+} from "./billing-unit";
 import { createHmac, randomBytes } from "node:crypto";
 import { registerLead, resolvePortalTarget } from "@/lib/portal.server";
 import {
   decidePixRadiusReply,
   findPixPassById,
   getBranchPixMode,
-  getHeadquartersBranchId,
   getPortalPixMode,
   toPixRadiusPassState,
   type PixGrantKind,
@@ -244,16 +247,17 @@ export async function issuePixAccessGrant(
   // guard_hotspot_grant_assignment e o validate_hotspot_assignment exigem
   // alvo "company" quando branch_id é NULL — aceitar o alvo "branch" no JS
   // não basta: o INSERT morre no banco com P0001 ("A RB não está liberada
-  // para este destino"). Só reescreve quando o passe é da filial sede; um
-  // passe de outra filial segue negado. O authorizePixGrant resolve a sede
-  // para o modo e a política.
+  // para este destino"). Só reescreve quando o passe é da filial sede
+  // (a unidade de cobrança resolve a sede — `billing-unit.ts`);
+  // um passe de outra filial segue negado. O authorizePixGrant resolve a
+  // sede para o modo e a política.
   let effectiveTarget = {
     portal_target_id: input.portalTargetId,
     portal_target_kind: input.portalTargetKind,
   };
   if (device && !device.branch_id && input.portalTargetKind === "branch") {
-    const hqBranchId = await getHeadquartersBranchId(admin, device.company_id);
-    if (hqBranchId && input.portalTargetId === hqBranchId) {
+    const unit = await resolveBillingUnit(admin, { companyId: device.company_id });
+    if (unit && input.portalTargetId === unit.branchId) {
       effectiveTarget = {
         portal_target_id: device.company_id,
         portal_target_kind: "company" as const,
@@ -345,8 +349,8 @@ export async function authorizeHotspotAccess(
   // (só nesse caso há query extra — o caminho gratuito segue idêntico).
   let grantMatches = !!device && grantMatchesAssignment(device, data);
   if (!grantMatches && device && !device.branch_id && data.portal_target_kind === "branch") {
-    const hqBranchId = await getHeadquartersBranchId(admin, device.company_id);
-    grantMatches = grantMatchesAssignment(device, data, Date.now(), hqBranchId);
+    const unit = await resolveBillingUnit(admin, { companyId: device.company_id });
+    grantMatches = grantMatchesAssignment(device, data, Date.now(), unit?.branchId ?? null);
   }
   if (deviceError || !device || !grantMatches) return null;
   // Some RouterOS/RADIUS setups omit Calling-Station-Id or format it
@@ -469,12 +473,11 @@ export async function loadHotspotPolicy(
 ): Promise<HotspotPolicy> {
   const policyFields = "session_timeout_seconds, idle_timeout_seconds, download_kbps, upload_kbps";
   const companyPolicyQuery = () =>
-    (admin as any)
-      .from("hotspot_configs")
-      .select(policyFields)
-      .eq("company_id", companyId)
-      .is("branch_id", null)
-      .maybeSingle();
+    applyHotspotUnitFilter(
+      (admin as any).from("hotspot_configs").select(policyFields),
+      companyId,
+      null,
+    ).maybeSingle();
 
   if (targetKind === "branch") {
     const { data: branchPolicy, error: branchPolicyError } = await (admin as any)
@@ -543,7 +546,8 @@ async function authorizePixGrant(
   // Grants pagos são de filial — ou da empresa, quando a RB não tem filial
   // vinculada (o grant é gravado com alvo "company" por exigência da trigger
   // guard_hotspot_grant_assignment). Nesse caso o modo e a política vêm da
-  // filial sede; qualquer outro alvo é negado.
+  // filial sede, resolvida pela unidade de cobrança; qualquer outro alvo
+  // é negado.
   if (grant.portal_target_kind !== "branch" && grant.portal_target_kind !== "company") return null;
   const marker = (grant.pending_checkin ?? {}) as {
     pass_id?: unknown;
@@ -551,13 +555,14 @@ async function authorizePixGrant(
   };
   if (typeof marker.pass_id !== "string" || !marker.pass_id) return null;
 
-  const branchId =
-    grant.portal_target_kind === "branch"
-      ? grant.portal_target_id
-      : await getHeadquartersBranchId(admin, grant.company_id);
-  if (!branchId) return null;
+  const unit = await resolveBillingUnit(admin, {
+    companyId: grant.company_id,
+    branchId: grant.portal_target_kind === "branch" ? grant.portal_target_id : null,
+  });
+  if (!unit) return null;
+  const branchId = unit.branchId;
 
-  const { mode } = await getBranchPixMode(admin, branchId);
+  const { mode } = await getBranchPixMode(admin, unit);
   if (mode !== "pago") return null;
 
   const passRow = await findPixPassById(admin, marker.pass_id);
