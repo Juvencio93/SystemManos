@@ -327,16 +327,20 @@ def parse_radius_response(packet: bytes, request_auth: bytes, secret: bytes) -> 
         ordered.append((attr_type, value))
         pos += attr_len
     if ATTR_MESSAGE_AUTHENTICATOR in attrs:
-        # O MA é verificado com o campo Authenticator zerado e o MA
-        # zerado (mesma ordem da construção): usar o RA real aqui
-        # rejeitaria até um ACK legítimo.
+        # O MA da RESPOSTA é verificado com o Request Authenticator no
+        # campo Authenticator e o MA zerado. O respondedor (RB/FreeRADIUS)
+        # calcula o MA com o campo ainda contendo o RA do pedido — o RA
+        # da resposta só é calculado depois, sobre os atributos finais.
+        # Zerar o campo aqui (como na construção do pedido) rejeita até
+        # um ACK legítimo: foi o erro "Message-Authenticator da resposta
+        # inválido" do teste ao vivo de 10/12.
         zeroed = b"".join(
             _attr(t, b"\x00" * 16 if t == ATTR_MESSAGE_AUTHENTICATOR else v)
             for t, v in ordered
         )
         expected_ma = hmac.new(
             secret,
-            struct.pack("!BBH", code, identifier, length) + b"\x00" * 16 + zeroed,
+            struct.pack("!BBH", code, identifier, length) + request_auth + zeroed,
             hashlib.md5,
         ).digest()
         if not hmac.compare_digest(expected_ma, attrs[ATTR_MESSAGE_AUTHENTICATOR]):
@@ -519,14 +523,16 @@ def selftest() -> int:
         secret, packet[:4] + b"\x00" * 16 + zeroed, hashlib.md5
     ).digest()
     assert hmac.compare_digest(expected_ma, attrs[-16:]), "Message-Authenticator"
-    # ACK falso construído na mesma ordem (MA com auth zerado, depois o
-    # Response Authenticator sobre os atributos finais) tem que passar;
-    # com o RA errado, falhar.
+    # ACK falso construído como um respondedor real (MA com o RA do pedido
+    # no campo Authenticator, depois o Response Authenticator sobre os
+    # atributos finais) tem que passar; com o RA errado, falhar. Um ACK
+    # com o MA calculado sobre o campo zerado (o bug do teste ao vivo de
+    # 10/12) tem que falhar.
     ack_attrs_zeroed = _attr(ATTR_MESSAGE_AUTHENTICATOR, b"\x00" * 16)
     ack_len = 20 + len(ack_attrs_zeroed)
     ack_ma = hmac.new(
         secret,
-        struct.pack("!BBH", 41, 7, ack_len) + b"\x00" * 16 + ack_attrs_zeroed,
+        struct.pack("!BBH", 41, 7, ack_len) + request_auth + ack_attrs_zeroed,
         hashlib.md5,
     ).digest()
     ack_attrs = _attr(ATTR_MESSAGE_AUTHENTICATOR, ack_ma)
@@ -547,6 +553,26 @@ def selftest() -> int:
         pass
     else:
         raise AssertionError("ACK falsificado deveria falhar")
+    bad_ma_attrs = _attr(
+        ATTR_MESSAGE_AUTHENTICATOR,
+        hmac.new(
+            secret,
+            struct.pack("!BBH", 41, 7, ack_len) + b"\x00" * 16 + ack_attrs_zeroed,
+            hashlib.md5,
+        ).digest(),
+    )
+    bad_ma_auth = hashlib.md5(
+        struct.pack("!BBH", 41, 7, ack_len) + request_auth + bad_ma_attrs + secret
+    ).digest()
+    bad_ma_ack = (
+        struct.pack("!BBH", 41, 7, ack_len) + bad_ma_auth + bad_ma_attrs
+    )
+    try:
+        parse_radius_response(bad_ma_ack, request_auth, secret)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("ACK com MA sobre campo zerado deveria falhar")
     print("selftest OK: pacote DM (RA + MA) e verificação de ACK conferidos")
     return 0
 
