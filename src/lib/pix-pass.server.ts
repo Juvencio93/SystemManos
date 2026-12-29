@@ -805,7 +805,7 @@ export async function verifyAndSettlePixPass(
     return { outcome: "ignored", reason: "settle_unavailable" };
   }
   const outcome = mapSettleRpcResult(data as SettleRpcResult | null, "late_payment");
-  if (outcome.outcome === "applied") {
+  if (outcome.outcome === "applied" || outcome.outcome === "duplicate") {
     // PR 2 — commit antes do dispatch: a baixa commitou na RPC acima, só
     // agora o DM pode derrubar a cortesia (senão o re-auth leria dado
     // stale e concederia outra cortesia). Best-effort: se o DM não for
@@ -975,6 +975,14 @@ export async function settlePendingPixPasses(
           summary.refunded += 1;
         }
         // Pago e não estornado: nada a contar (não é "stillPending").
+        // A1 — reconciliação: passe pago válido com cortesia ainda ativa
+        // e sem pedido de DM (enqueue falhou no applied, NAK virou done
+        // indevido etc.) reenfileira aqui, 1x por passada do cron. O
+        // UNIQUE (pass_id, grant_id) torna idempotente: pedido existente
+        // vira duplicate e nada muda.
+        if (outcome.outcome !== "refunded") {
+          await dispatchPixDmAfterSettle(admin, pass, now);
+        }
       } catch (err) {
         console.error("[pix-pass] settle-pending refund error:", pass.txid, err);
         summary.errors += 1;

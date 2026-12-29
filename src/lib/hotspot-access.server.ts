@@ -337,13 +337,20 @@ export async function authorizeHotspotAccess(
   const { data, error } = await (admin as any)
     .from("hotspot_access_grants")
     .select(
-      "id, device_id, assignment_version, username, mac_address, company_id, portal_target_id, portal_target_kind, grant_kind, pending_checkin, last_authenticated_at",
+      "id, device_id, assignment_version, username, mac_address, company_id, portal_target_id, portal_target_kind, grant_kind, pending_checkin, last_authenticated_at, expires_at",
     )
     .eq("username", input.username)
     .is("revoked_at", null)
-    .gt("expires_at", new Date().toISOString())
     .maybeSingle();
   if (error || !data) return null;
+  // C4: o TTL de credencial (10 min, teto do CHECK da tabela) não pode
+  // matar a reautenticação de um passe pago de até 24 h. Grant pix_*
+  // expirado segue para authorizePixGrant, que revalida o passe no banco
+  // (paid + expires_at) a cada reauth — estorno/expiração negam na hora.
+  // Lead expirado continua negado aqui.
+  const grantExpired = !data.expires_at || Date.parse(data.expires_at) <= Date.now();
+  const pixKind = data.grant_kind === "pix_grace" || data.grant_kind === "pix_paid";
+  if (grantExpired && !pixKind) return null;
   const { data: device, error: deviceError } = await (admin as any).from("hotspot_devices").select("*").eq("router_identity", input.routerIdentity).maybeSingle();
   // RB sem filial vinculada: retentar com a sede quando o grant é de filial
   // (só nesse caso há query extra — o caminho gratuito segue idêntico).
@@ -563,9 +570,9 @@ async function authorizePixGrant(
   const branchId = unit.branchId;
 
   const { mode } = await getBranchPixMode(admin, unit);
-  if (mode !== "pago") return null;
-
   const passRow = await findPixPassById(admin, marker.pass_id);
+  // M1: passe já pago é honrado fora do horário pago (decidePixRadiusReply
+  // aplica a mesma regra); o modo só barra cortesia nova/pendente.
   const pass = toPixRadiusPassState(passRow);
   if (!pass) return null;
 

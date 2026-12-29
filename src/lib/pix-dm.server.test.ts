@@ -383,7 +383,7 @@ describe("requestPixDmAfterSettle — gate + outbox", () => {
       router_identity: "MT-BOTECOBARAO",
       radius_username: GRACE_USER,
       mac_address: MAC,
-      framed_ip: "192.168.0.10",
+      framed_ip: null,
       status: "pending",
     });
   });
@@ -579,8 +579,8 @@ describe("fallback do heartbeat", () => {
     expect(buildPixDmFallbackScript({ radius_username: "admin", txid: TXID })).toBeNull();
   });
 
-  it("constantes do fallback: 2 min para disparar, 30 min para expirar", () => {
-    expect(PIX_DM_FALLBACK_AFTER_MS).toBe(120_000);
+  it("constantes do fallback: 40 s para disparar, 30 min para expirar", () => {
+    expect(PIX_DM_FALLBACK_AFTER_MS).toBe(40_000);
     expect(PIX_DM_REQUEST_TTL_MS).toBe(30 * 60_000);
   });
 
