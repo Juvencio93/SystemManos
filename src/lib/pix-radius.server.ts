@@ -58,7 +58,7 @@ export const PIX_GRACE_UPLOAD_KBPS = 2048;
 export const PIX_PAID_MAX_SESSION_SECONDS = 7200;
 
 /** Defaults da política da filial quando nada está configurado (§2.1). */
-export const PIX_PAID_DEFAULT_IDLE_TIMEOUT_SECONDS = 120;
+export const PIX_PAID_DEFAULT_IDLE_TIMEOUT_SECONDS = 300;
 export const PIX_PAID_DEFAULT_DOWNLOAD_KBPS = 10_000;
 export const PIX_PAID_DEFAULT_UPLOAD_KBPS = 3_000;
 
@@ -88,7 +88,7 @@ export type PixRadiusPassState = {
  */
 export function slicePaidSessionSeconds(secondsLeft: number): number {
   if (!Number.isFinite(secondsLeft) || secondsLeft <= 0) return 0;
-  return Math.min(Math.floor(secondsLeft), PIX_PAID_MAX_SESSION_SECONDS);
+  return Math.min(Math.max(1, Math.floor(secondsLeft)), PIX_PAID_MAX_SESSION_SECONDS);
 }
 
 export type PixRadiusDecisionInput = {
@@ -114,7 +114,10 @@ export type PixRadiusDecisionInput = {
  * `authorizeHotspotAccess` já nega o mismatch de MAC antes desta função.
  */
 export function decidePixRadiusReply(input: PixRadiusDecisionInput): PixRadiusReply | null {
-  if (input.mode !== "pago") return null;
+  // M1: o modo só bloqueia novas vendas/cortesias. Passe já pago é
+  // honrado fora do horário pago; cortesia pendente fora do modo, não.
+  const paidPass = input.pass?.status === "paid" && input.pass.secondsLeft > 0;
+  if (input.mode !== "pago" && !paidPass) return null;
   if (input.grantKind === "lead") return null;
 
   const pass = input.pass;
@@ -153,8 +156,11 @@ function paidReply(
 ): PixRadiusReply {
   return {
     sessionTimeoutSeconds: slicePaidSessionSeconds(pass.secondsLeft),
-    idleTimeoutSeconds:
+    // M2: idle pago nunca abaixo do da cortesia (180 s).
+    idleTimeoutSeconds: Math.max(
       input.branchIdleTimeoutSeconds ?? PIX_PAID_DEFAULT_IDLE_TIMEOUT_SECONDS,
+      PIX_GRACE_IDLE_TIMEOUT_SECONDS,
+    ),
     downloadKbps: pass.downloadKbps ?? input.branchDownloadKbps ?? PIX_PAID_DEFAULT_DOWNLOAD_KBPS,
     uploadKbps: pass.uploadKbps ?? input.branchUploadKbps ?? PIX_PAID_DEFAULT_UPLOAD_KBPS,
   };

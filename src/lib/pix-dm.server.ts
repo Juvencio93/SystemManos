@@ -62,7 +62,7 @@
 import type { PixPassRow } from "./pix-pass.server";
 
 /** Pedido pendente há mais de 2 min vira fallback no heartbeat. */
-export const PIX_DM_FALLBACK_AFTER_MS = 120_000;
+export const PIX_DM_FALLBACK_AFTER_MS = 40_000;
 /** Pedido pendente há mais de 30 min expira (a cortesia já morreu sozinha). */
 export const PIX_DM_REQUEST_TTL_MS = 30 * 60_000;
 /** Tentativas do poller antes de dar o pedido como falho. */
@@ -155,7 +155,11 @@ async function findActivePixGraceGrantForPass(
     .eq("grant_kind", "pix_grace")
     .is("revoked_at", null)
     .gt("expires_at", now.toISOString());
-  if (error || !Array.isArray(data)) return null;
+  if (error || !Array.isArray(data)) {
+    // Erro de banco não é "sem cortesia": quem chama precisa distinguir
+    // para logar dm_unavailable em vez de silenciar como no_active_grace.
+    throw error ?? new Error("grace lookup sem dados");
+  }
   return (
     (data as PixGraceGrantRow[]).find((row) => row.pending_checkin?.pass_id === passId) ?? null
   );
@@ -198,7 +202,11 @@ export async function requestPixDmAfterSettle(
       .select("id, router_identity")
       .eq("id", grant.device_id)
       .maybeSingle();
-    if (!error && data) device = data as { id: string; router_identity: string | null };
+    if (error) {
+      console.error("[pix-dm] device lookup error:", error);
+      return { requested: false, reason: "dm_unavailable" };
+    }
+    if (data) device = data as { id: string; router_identity: string | null };
   } catch (error) {
     console.error("[pix-dm] device lookup error:", error);
     return { requested: false, reason: "dm_unavailable" };
@@ -216,7 +224,10 @@ export async function requestPixDmAfterSettle(
         router_identity: device.router_identity,
         radius_username: grant.username,
         mac_address: mac,
-        framed_ip: pass.ip_address ?? null,
+        // C2: pass.ip_address é o IP HTTP (público/NAT), não o IP da
+        // sessão hotspot — enviá-lo como Framed-IP fazia a RB responder
+        // NAK "sessão não encontrada". Alvo é User-Name + MAC (bancada).
+        framed_ip: null,
         status: "pending",
         requested_at: now.toISOString(),
       })
@@ -260,7 +271,7 @@ export async function dispatchPixDmAfterSettle(
 // ---------------------------------------------------------------------------
 
 /**
- * Pedido mais antigo pendente há mais de 2 min para esta RB — candidato
+ * Pedido mais antigo pendente há mais de 40 s para esta RB — candidato
  * ao fallback. Expira antes os pendentes com mais de 30 min (a cortesia
  * já morreu sozinha há muito; nada a derrubar).
  */
@@ -273,8 +284,25 @@ export async function loadStalePixDmRequestForFallback(
     await db
       .from("wifi_pix_dm_requests")
       .update({ status: "expired", updated_at: new Date(nowMs).toISOString() })
+      .eq("device_id", deviceId)
       .eq("status", "pending")
       .lt("requested_at", new Date(nowMs - PIX_DM_REQUEST_TTL_MS).toISOString());
+    // Lease do processing: poller que morreu no meio não prende o pedido
+    // para sempre — volta a pending para o poller/fallback retentarem.
+    await db
+      .from("wifi_pix_dm_requests")
+      .update({ status: "pending", last_error: "processing_lease_expired", updated_at: new Date(nowMs).toISOString() })
+      .eq("device_id", deviceId)
+      .eq("status", "processing")
+      .lt("updated_at", new Date(nowMs - 5 * 60_000).toISOString());
+    // C3: fallback_sent não é "executado" — sem confirmação da RB em
+    // 5 min, volta a pending para nova tentativa (lease, não sucesso).
+    await db
+      .from("wifi_pix_dm_requests")
+      .update({ status: "pending", last_error: "fallback_unconfirmed", updated_at: new Date(nowMs).toISOString() })
+      .eq("device_id", deviceId)
+      .eq("status", "fallback_sent")
+      .lt("updated_at", new Date(nowMs - 5 * 60_000).toISOString());
   } catch (error) {
     console.error("[pix-dm] expire error:", error);
   }

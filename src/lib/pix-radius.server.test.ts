@@ -64,8 +64,9 @@ describe("slicePaidSessionSeconds (trava 4)", () => {
 });
 
 describe("decidePixRadiusReply — tabela §6.2", () => {
-  it("caso 1: sem config/modo grátis → null (fluxo atual, fora desta função)", () => {
-    expect(decidePixRadiusReply(baseInput({ mode: "gratis" }))).toBeNull();
+  it("caso 1: modo grátis sem passe pago → null; passe pago é honrado (M1)", () => {
+    expect(decidePixRadiusReply(baseInput({ mode: "gratis", pass: { status: "pending", secondsLeft: 0, downloadKbps: null, uploadKbps: null } }))).toBeNull();
+    expect(decidePixRadiusReply(baseInput({ mode: "gratis", pass: paidPass(3600) }))?.sessionTimeoutSeconds).toBe(3600);
   });
 
   it("caso 2: cortesia válida → 180 s, idle 180 s, 2M/2M", () => {
@@ -102,7 +103,7 @@ describe("decidePixRadiusReply — tabela §6.2", () => {
     );
     expect(reply).toEqual({
       sessionTimeoutSeconds: 3600,
-      idleTimeoutSeconds: 120,
+      idleTimeoutSeconds: 180,
       downloadKbps: 20_000,
       uploadKbps: 10_000,
     });
@@ -111,13 +112,13 @@ describe("decidePixRadiusReply — tabela §6.2", () => {
   it("caso 3: passe pago ativo → min(restante, 7200) + idle e banda do passe", () => {
     expect(decidePixRadiusReply(baseInput({ pass: paidPass(24 * 3600) }))).toEqual({
       sessionTimeoutSeconds: 7200,
-      idleTimeoutSeconds: 120,
+      idleTimeoutSeconds: 180,
       downloadKbps: 20_000,
       uploadKbps: 10_000,
     });
     expect(decidePixRadiusReply(baseInput({ pass: paidPass(1800) }))).toEqual({
       sessionTimeoutSeconds: 1800,
-      idleTimeoutSeconds: 120,
+      idleTimeoutSeconds: 180,
       downloadKbps: 20_000,
       uploadKbps: 10_000,
     });

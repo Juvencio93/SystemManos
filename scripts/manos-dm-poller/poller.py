@@ -274,6 +274,10 @@ ATTR_CALLING_STATION_ID = 30
 ATTR_MESSAGE_AUTHENTICATOR = 80
 ATTR_ERROR_CAUSE = 101
 
+# C2: NAK nunca é sucesso. 406/503 (sessão não encontrada) era tratado
+# como done e escondia o Framed-IP errado; 501 (unsupported) idem.
+# Todos viram retry e, esgotadas as tentativas, failed acionável —
+# a reconciliação do cron pode reenfileirar (unique parcial).
 SESSION_NOT_FOUND_CAUSES = {406, 501, 503}
 
 
@@ -430,11 +434,18 @@ def process_one(row: dict, secret: bytes) -> None:
 
     tunnel_ip, source = resolve_tunnel_ip(identity)
     if not tunnel_ip:
-        log("WARN", "IP do túnel não encontrado", txid=txid, identity=identity)
-        finish_request(row, "failed", last_error="tunnel_unknown", dm_result="tunnel_unknown")
+        # A2: RB nova/renomeada sem mapa não é falha definitiva — retry
+        # com backoff pelo ciclo do poller até o teto de tentativas.
+        attempts = int(row.get("attempts") or 0)
+        log("WARN", "IP do túnel não encontrado", txid=txid, identity=identity, attempts=attempts)
+        if attempts < DM_MAX_ATTEMPTS:
+            finish_request(row, "pending", last_error="tunnel_unknown", dm_result="tunnel_unknown")
+        else:
+            finish_request(row, "failed", last_error="tunnel_unknown", dm_result="tunnel_unknown")
         return
 
-    framed_ip = row.get("framed_ip") or None
+    # C2: nunca enviar Framed-IP gravado (era o IP HTTP do cliente).
+    framed_ip = None
     try:
         outcome = send_disconnect(
             tunnel_ip,
@@ -463,10 +474,17 @@ def process_one(row: dict, secret: bytes) -> None:
             txid=txid, identity=identity, tunnel_ip=tunnel_ip, source=source)
         finish_request(row, "done", dm_result="ack")
     elif outcome["result"] == "nak_session_not_found":
-        log("INFO", "DM NAK sessão não encontrada — sessão já tinha morrido",
-            txid=txid, identity=identity, error_cause=outcome["error_cause"])
-        finish_request(row, "done", dm_result="nak_session_not_found",
-                       error_cause=outcome["error_cause"])
+        attempts = int(row.get("attempts") or 0)
+        log("WARN", "DM NAK sessão não encontrada — não é sucesso",
+            txid=txid, identity=identity, error_cause=outcome["error_cause"], attempts=attempts)
+        if attempts < DM_MAX_ATTEMPTS:
+            finish_request(row, "pending", dm_result="nak_session_not_found",
+                           error_cause=outcome["error_cause"],
+                           last_error=f"nak {outcome['error_cause']}")
+        else:
+            finish_request(row, "failed", dm_result="nak_session_not_found",
+                           error_cause=outcome["error_cause"],
+                           last_error=f"nak {outcome['error_cause']}")
     else:
         log("WARN", "DM NAK", txid=txid, identity=identity,
             error_cause=outcome["error_cause"])
@@ -475,7 +493,24 @@ def process_one(row: dict, secret: bytes) -> None:
                        last_error=f"nak {outcome['error_cause']}")
 
 
+def reclaim_stuck_processing() -> None:
+    """A2: pedido preso em processing (poller morreu no meio) volta a
+    pending após o lease de 5 min."""
+    from datetime import timedelta
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    _sb_request(
+        "PATCH",
+        f"{TABLE}?status=eq.processing&updated_at=lt.{cutoff}",
+        {"status": "pending", "last_error": "processing_lease_expired",
+         "updated_at": datetime.now(timezone.utc).isoformat()},
+    )
+
+
 def run_once(secret: bytes) -> None:
+    try:
+        reclaim_stuck_processing()
+    except Exception as exc:
+        log("WARN", "falha ao reclamar processing preso", error=str(exc)[:200])
     try:
         pending = fetch_pending()
     except Exception as exc:

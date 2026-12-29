@@ -510,10 +510,22 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     // (trava 1): derruba a sessão de cortesia 2M e abre a sessão cheia.
     // O retorno cativo reconecta sozinho.
     setReleasing(true);
+    // C1/M6: emite o grant pago ANTES do logout — a sessão paga não pode
+    // depender só do retorno cativo reabrir e reconhecer o passe. Se a
+    // emissão falhar, o logout segue (DM/reconciliação cobrem) e o
+    // retorno cativo continua como plano B.
+    const txid = qr?.txid ?? waitingTxid;
+    const emitPaidGrant = txid && mac
+      ? postJson("/api/pix-pass/grant-paid", {
+          txid,
+          macAddress: mac,
+          ...(handoffId ? { handoff: handoffId } : {}),
+        }).catch(() => null)
+      : Promise.resolve(null);
     releaseTimer.current = window.setTimeout(() => {
-      window.location.replace(logoutUrl);
+      void emitPaidGrant.then(() => window.location.replace(logoutUrl));
     }, PAID_PORTAL_RELEASE_DELAY_MS);
-  }, [loginOnlyUrl, releasing]);
+  }, [loginOnlyUrl, releasing, qr, waitingTxid, mac, handoffId]);
 
   async function connectPaid(txid: string, mode: "direct" | "logout") {
     if (!mac) {
