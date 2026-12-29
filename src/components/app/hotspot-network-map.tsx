@@ -2,10 +2,19 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Building2, ExternalLink, LocateFixed, MapPin, Wifi, X } from "lucide-react";
 
+import { useQuery } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+
 import {
   HotspotGeographicMap,
+  deviceCoordinates,
   type GeographicDevice,
 } from "@/components/app/hotspot-geographic-map";
+import {
+  cityLocationKey,
+  resolveCityLocations,
+  updateDeviceLocation,
+} from "@/lib/geocode.functions";
 import { RbHermesPanel } from "@/components/app/rb-hermes-panel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -173,10 +182,54 @@ export function HotspotNetworkMap({ devices, isLoading = false, compact = false,
     return () => window.removeEventListener("keydown", onKey);
   }, [selected]);
 
+  // Radar nunca esconde RB: quem não tem coordenada exata ganha a posição
+  // do município resolvida no servidor (cache persistente, fora do
+  // polling — staleTime de 24h). Quem nem cidade tem vai para a gaveta
+  // "Sem localização", visível e clicável, nunca some.
+  const fetchCityLocations = useServerFn(resolveCityLocations);
+  const citiesToResolve = useMemo(() => {
+    const byKey = new Map<string, { city: string; state: string | null }>();
+    for (const device of devices) {
+      if (!device.city || deviceCoordinates(device)) continue;
+      const key = cityLocationKey(device.city, device.location_state);
+      if (key && !byKey.has(key)) {
+        byKey.set(key, { city: device.city, state: device.location_state ?? null });
+      }
+    }
+    return [...byKey.entries()].sort(([a], [b]) => a.localeCompare(b));
+  }, [devices]);
+  const cityLocationsQuery = useQuery({
+    queryKey: ["rb-city-locations", citiesToResolve.map(([key]) => key).join("|")],
+    enabled: citiesToResolve.length > 0,
+    staleTime: 24 * 60 * 60 * 1000,
+    retry: false,
+    queryFn: () =>
+      fetchCityLocations({ data: { cities: citiesToResolve.map(([, value]) => value) } }),
+  });
+  const resolvedByKey = useMemo(() => {
+    const map = new Map<string, { latitude: number; longitude: number; source: "geocode_cache" | "city_fallback" }>();
+    for (const location of cityLocationsQuery.data?.locations ?? []) {
+      map.set(location.key, location);
+    }
+    return map;
+  }, [cityLocationsQuery.data]);
+
   const mappedDevices = useMemo(
-    () => devices.map((device) => ({ ...device, state: stateOf(device) })),
-    [devices],
+    () =>
+      devices.map((device) => {
+        const key = cityLocationKey(device.city, device.location_state);
+        const resolved = key ? resolvedByKey.get(key) : undefined;
+        return {
+          ...device,
+          state: stateOf(device),
+          resolved_latitude: resolved?.latitude ?? null,
+          resolved_longitude: resolved?.longitude ?? null,
+          location_source: resolved?.source,
+        };
+      }),
+    [devices, resolvedByKey],
   );
+  const unlocatedDevices = mappedDevices.filter((device) => !deviceCoordinates(device));
   const visible = mappedDevices.filter((device) => {
     const matchesFilter = filter === "all" || device.state === filter;
     const haystack =
@@ -218,6 +271,70 @@ export function HotspotNetworkMap({ devices, isLoading = false, compact = false,
       reboot_applied_at: null,
     });
   }
+
+  const saveDeviceLocation = useServerFn(updateDeviceLocation);
+  const [locationForm, setLocationForm] = useState({ latitude: "", longitude: "", mapsUrl: "" });
+  const [locationSaving, setLocationSaving] = useState(false);
+  const [locationMessage, setLocationMessage] = useState<string | null>(null);
+  useEffect(() => {
+    if (!selected) return;
+    setLocationForm({
+      latitude: selected.latitude != null ? String(selected.latitude) : "",
+      longitude: selected.longitude != null ? String(selected.longitude) : "",
+      mapsUrl: selected.maps_url ?? "",
+    });
+    setLocationMessage(null);
+    // Só quando troca a RB selecionada, não a cada polling.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id]);
+
+  async function saveLocation() {
+    if (!selected) return;
+    const latitude = locationForm.latitude.trim() ? Number(locationForm.latitude.replace(",", ".")) : null;
+    const longitude = locationForm.longitude.trim() ? Number(locationForm.longitude.replace(",", ".")) : null;
+    if ((latitude == null) !== (longitude == null) || (latitude != null && !Number.isFinite(latitude)) || (longitude != null && !Number.isFinite(longitude))) {
+      setLocationMessage("Informe latitude e longitude juntas, ou deixe as duas vazias.");
+      return;
+    }
+    setLocationSaving(true);
+    try {
+      const result = await saveDeviceLocation({
+        data: {
+          deviceId: selected.id,
+          latitude,
+          longitude,
+          mapsUrl: locationForm.mapsUrl.trim() || null,
+        },
+      });
+      setLocationMessage(result.ok ? "Localização salva. O radar atualiza no próximo ciclo." : (result.erro ?? "Não foi possível salvar."));
+    } catch {
+      setLocationMessage("Não foi possível salvar a localização.");
+    } finally {
+      setLocationSaving(false);
+    }
+  }
+
+  const unlocatedPanel = unlocatedDevices.length ? (
+    <div className="rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2">
+      <p className="flex items-center gap-2 text-sm font-medium text-amber-200">
+        <MapPin className="size-4 shrink-0" />
+        Sem localização ({unlocatedDevices.length}) — aparecem aqui até a cidade/coordenada ser resolvida
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {unlocatedDevices.map((device) => (
+          <Button
+            key={device.id}
+            variant="outline"
+            size="sm"
+            onClick={() => setSelected(device)}
+          >
+            {device.router_identity}
+            {device.city ? ` · ${device.city}` : ""}
+          </Button>
+        ))}
+      </div>
+    </div>
+  ) : null;
 
   const selectedPanel = selected ? (
             <div className="w-full rounded-xl border border-primary/20 bg-[#071017] p-4 shadow-2xl">
@@ -263,6 +380,54 @@ export function HotspotNetworkMap({ devices, isLoading = false, compact = false,
                   A grade antiga de IP/TX/RX saiu — IP e RouterOS viraram
                   uma linha só no cabeçalho. */}
               <RbHermesPanel identity={selected.router_identity} />
+
+              <div className="mt-4 rounded-lg border border-white/10 bg-black/20 p-3">
+                <p className="flex items-center gap-2 text-sm font-medium">
+                  <MapPin className="size-4 text-primary" /> Localização no radar
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {locationLabel(selected) || "Sem endereço cadastrado"}
+                  {deviceCoordinates(selected)
+                    ? ""
+                    : " · sem posição no mapa — informe a coordenada ou o link do Maps"}
+                </p>
+                <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                  <input
+                    value={locationForm.latitude}
+                    onChange={(event) => setLocationForm({ ...locationForm, latitude: event.target.value })}
+                    placeholder="Latitude (ex.: -26.2431)"
+                    className="h-9 rounded-md border border-white/10 bg-black/20 px-3 text-sm outline-none focus:border-primary"
+                  />
+                  <input
+                    value={locationForm.longitude}
+                    onChange={(event) => setLocationForm({ ...locationForm, longitude: event.target.value })}
+                    placeholder="Longitude (ex.: -48.6386)"
+                    className="h-9 rounded-md border border-white/10 bg-black/20 px-3 text-sm outline-none focus:border-primary"
+                  />
+                  <input
+                    value={locationForm.mapsUrl}
+                    onChange={(event) => setLocationForm({ ...locationForm, mapsUrl: event.target.value })}
+                    placeholder="Link do Google Maps"
+                    className="h-9 rounded-md border border-white/10 bg-black/20 px-3 text-sm outline-none focus:border-primary"
+                  />
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Button size="sm" onClick={() => void saveLocation()} disabled={locationSaving}>
+                    {locationSaving ? "Salvando…" : "Salvar localização"}
+                  </Button>
+                  <a
+                    href={googleMapsUrl(selected)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+                  >
+                    Abrir no Google Maps <ExternalLink className="size-3" />
+                  </a>
+                  {locationMessage ? (
+                    <span className="text-xs text-muted-foreground">{locationMessage}</span>
+                  ) : null}
+                </div>
+              </div>
             </div>
   ) : null;
 
@@ -384,6 +549,7 @@ export function HotspotNetworkMap({ devices, isLoading = false, compact = false,
             {!isLoading && !visible.length ? (
               <p className="text-sm text-muted-foreground">Nenhuma RB encontrada.</p>
             ) : null}
+            {unlocatedPanel}
           </div>
         </div>
 
@@ -498,6 +664,7 @@ export function HotspotNetworkMap({ devices, isLoading = false, compact = false,
           {!isLoading && !visible.length ? (
             <p className="py-5 text-center text-sm text-muted-foreground">Nenhuma RB encontrada.</p>
           ) : null}
+          {unlocatedPanel ? <div className="mt-3">{unlocatedPanel}</div> : null}
 
           {selected ? (
             <DeviceModal

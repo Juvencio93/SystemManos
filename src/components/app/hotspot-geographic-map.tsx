@@ -8,6 +8,12 @@ export type GeographicDevice = {
   longitude?: number | string | null;
   maps_url?: string | null;
   city?: string | null;
+  location_state?: string | null;
+  // Posição resolvida no servidor pelo município (geocode com cache).
+  // Nunca substitui a coordenada exata da RB; é aproximada por natureza.
+  resolved_latitude?: number | null;
+  resolved_longitude?: number | null;
+  location_source?: "device" | "maps_url" | "geocode_cache" | "city_fallback" | "none";
   unit_name?: string | null;
   state: "online" | "unstable" | "offline";
 };
@@ -81,13 +87,34 @@ function mapsUrlCoordinates(mapsUrl?: string | null): [number, number] | null {
   }
 }
 
-function coordinates(device: GeographicDevice): [number, number] | null {
+export function deviceCoordinates(device: GeographicDevice): [number, number] | null {
   if (hasExactCoordinates(device)) {
     return [Number(device.latitude), Number(device.longitude)];
   }
   const fromMapsUrl = mapsUrlCoordinates(device.maps_url);
   if (fromMapsUrl) return fromMapsUrl;
+  if (
+    device.resolved_latitude != null &&
+    device.resolved_longitude != null &&
+    validCoordinates(Number(device.resolved_latitude), Number(device.resolved_longitude))
+  ) {
+    return [Number(device.resolved_latitude), Number(device.resolved_longitude)];
+  }
   return cityCoordinates(device.city);
+}
+
+function coordinates(device: GeographicDevice): [number, number] | null {
+  return deviceCoordinates(device);
+}
+
+export function deviceLocationSource(device: GeographicDevice) {
+  if (hasExactCoordinates(device)) return "device" as const;
+  if (mapsUrlCoordinates(device.maps_url)) return "maps_url" as const;
+  if (device.resolved_latitude != null && device.resolved_longitude != null) {
+    return device.location_source ?? ("city_fallback" as const);
+  }
+  if (cityCoordinates(device.city)) return "city_fallback" as const;
+  return "none" as const;
 }
 
 function hasPreciseLocation(device: GeographicDevice) {
@@ -148,7 +175,15 @@ export function HotspotGeographicMap({
   const devicesKey = useMemo(
     () =>
       devices
-        .map((device) => [device.id, device.latitude, device.longitude, device.city, device.state])
+        .map((device) => [
+          device.id,
+          device.latitude,
+          device.longitude,
+          device.resolved_latitude,
+          device.resolved_longitude,
+          device.city,
+          device.state,
+        ])
         .join("|"),
     [devices],
   );
@@ -205,7 +240,28 @@ export function HotspotGeographicMap({
           .bindPopup(`<strong>${HUB.label}</strong><br>Sede · ${HUB.city}`);
       }
 
-      for (const { device, point } of located) {
+      // RBs no mesmo ponto (ex.: centro do município) ganham deslocamento
+      // determinístico em anel — nenhuma fica 100% escondida sob outra,
+      // e o ponto não muda a cada render.
+      const pointCounts = new Map<string, number>();
+      for (const { point } of located) {
+        const key = `${point[0].toFixed(4)},${point[1].toFixed(4)}`;
+        pointCounts.set(key, (pointCounts.get(key) ?? 0) + 1);
+      }
+      const pointSeen = new Map<string, number>();
+
+      for (const { device, point: rawPoint } of located) {
+        const key = `${rawPoint[0].toFixed(4)},${rawPoint[1].toFixed(4)}`;
+        const totalAtPoint = pointCounts.get(key) ?? 1;
+        const indexAtPoint = pointSeen.get(key) ?? 0;
+        pointSeen.set(key, indexAtPoint + 1);
+        const point: [number, number] =
+          totalAtPoint > 1
+            ? [
+                rawPoint[0] + Math.sin((indexAtPoint / totalAtPoint) * Math.PI * 2) * 0.004,
+                rawPoint[1] + Math.cos((indexAtPoint / totalAtPoint) * Math.PI * 2) * 0.004,
+              ]
+            : rawPoint;
         bounds.push(point);
         const color =
           device.state === "online"
@@ -218,7 +274,8 @@ export function HotspotGeographicMap({
           color: "rgba(255,255,255,.95)",
           weight: 2,
           fillColor: color,
-          fillOpacity: 1,
+          fillOpacity: hasPreciseLocation(device) ? 1 : 0.75,
+          dashArray: hasPreciseLocation(device) ? undefined : "3 3",
           className: "hotspot-router-dot",
         });
         marker
@@ -231,7 +288,7 @@ export function HotspotGeographicMap({
             className: "hotspot-router-label",
           })
           .bindPopup(
-            `<strong>${escapeHtml(device.unit_name || device.router_identity)}</strong><br>${escapeHtml(device.city || "Localização cadastrada")}${hasPreciseLocation(device) ? "" : "<br>Posição aproximada pelo município"}`,
+            `<strong>${escapeHtml(device.unit_name || device.router_identity)}</strong><br>${escapeHtml(device.city || "Localização cadastrada")}${hasPreciseLocation(device) ? "" : "<br>Localização aproximada — centro do município"}`,
           );
         marker.on("click", () => onSelectRef.current?.(device.id));
         markers.set(device.id, marker);
