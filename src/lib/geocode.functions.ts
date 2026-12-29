@@ -84,10 +84,10 @@ export const resolveCityLocations = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .validator((data) => inputSchema.parse(data))
   .handler(async ({ data }): Promise<{ locations: CityLocation[] }> => {
-    const wanted = new Map<string, { city: string; state?: string | null }>();
+    const wanted = new Map<string, { city: string; state: string | null }>();
     for (const item of data.cities) {
       const key = cityLocationKey(item.city, item.state);
-      if (key && !wanted.has(key)) wanted.set(key, item);
+      if (key && !wanted.has(key)) wanted.set(key, { city: item.city, state: item.state ?? null });
     }
     if (!wanted.size) return { locations: [] };
 

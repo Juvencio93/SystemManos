@@ -13,7 +13,7 @@ export type GeographicDevice = {
   // Nunca substitui a coordenada exata da RB; é aproximada por natureza.
   resolved_latitude?: number | null;
   resolved_longitude?: number | null;
-  location_source?: "device" | "maps_url" | "geocode_cache" | "city_fallback" | "none";
+  location_source?: "device" | "maps_url" | "geocode_cache" | "city_fallback" | "none" | undefined;
   unit_name?: string | null;
   state: "online" | "unstable" | "offline";
 };
