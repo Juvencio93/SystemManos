@@ -98,12 +98,15 @@ type PixStatusData = {
 
 type ApiResult = { ok: boolean; data: any; error: string | null; networkError?: boolean };
 
-async function postJson(url: string, body: unknown): Promise<ApiResult> {
+async function postJson(url: string, body: unknown, timeoutMs?: number): Promise<ApiResult> {
+  const controller = timeoutMs ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      ...(controller ? { signal: controller.signal } : {}),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -118,6 +121,8 @@ async function postJson(url: string, body: unknown): Promise<ApiResult> {
     return { ok: true, data, error: null };
   } catch {
     return { ok: false, data: null, error: "Sistema indisponível no momento. Tente de novo em instantes." };
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
   }
 }
 
@@ -244,6 +249,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
   const [creating, setCreating] = useState(false);
   const [qr, setQr] = useState<QrState | null>(null);
   const [copiedPix, setCopiedPix] = useState(false);
+  const [showManualPix, setShowManualPix] = useState(false);
   const [grace, setGrace] = useState<{ active: boolean; sessionSeconds: number; grantedAtMs: number } | null>(null);
   const [grantingGrace, setGrantingGrace] = useState(false);
   // Fase 2 (auditoria A7): a cortesia foi negada (limite, breaker,
@@ -582,11 +588,17 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
     if (!mac) return false;
     setGrantingGrace(true);
     try {
-      const res = await postJson("/api/pix-pass/grant-grace", {
-        txid,
-        macAddress: mac,
-        ...(handoffId ? { handoff: handoffId } : {}),
-      });
+      // Timeout: na tela cativa do Android a requisição pode pendurar —
+      // sem teto, grantingGrace ficava true para sempre e travava a tela.
+      const res = await postJson(
+        "/api/pix-pass/grant-grace",
+        {
+          txid,
+          macAddress: mac,
+          ...(handoffId ? { handoff: handoffId } : {}),
+        },
+        8_000,
+      );
       if (!res.ok) {
         // Sem cortesia, o QR continua valendo: paga por 4G ou outro celular.
         // Fase 2 (auditoria M13/A7): o motivo específico da negação (limite
@@ -672,6 +684,7 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
       };
       setQr(nextQr);
       setCopiedPix(false);
+      setShowManualPix(false);
       setGrace(null);
       setGraceDenied(false);
       setView("qr");
@@ -691,17 +704,24 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
 
   async function copyPixCode() {
     if (!qr) return;
+    // Copiar primeiro e independente da cortesia: no Android (tela
+    // cativa) o botão ficava morto enquanto a cortesia liberava.
     const ok = await copyText(qr.pixPayload);
     if (ok) {
       setCopiedPix(true);
+      setShowManualPix(false);
       toast.success("Código PIX copiado!");
     } else {
-      toast.error("Não consegui copiar — selecione o código e copie manualmente.");
+      // Clipboard pode falhar na webview cativa: mostra o código
+      // selecionável para copiar na mão.
+      setShowManualPix(true);
+      toast.error("Não consegui copiar — toque no código abaixo e copie manualmente.");
     }
     // A cortesia já libera ao gerar o código; o copiar é a tentativa de
     // novo (retoma o grant ativo no servidor e reabre o login da RB).
+    // Em paralelo, sem bloquear o feedback da cópia.
     if (!mac) return;
-    await requestGrace(qr.txid, "copy");
+    void requestGrace(qr.txid, "copy");
   }
 
   async function verifyNow() {
@@ -1039,25 +1059,37 @@ export function PaidPortalPage({ portal, slug }: { portal: PortalIdentity; slug:
                 )}
 
                 <div className="space-y-2">
+                  {/* Sempre clicável: copiar não depende da cortesia.
+                      Antes, disabled={grantingGrace} matava o botão no
+                      Android enquanto a cortesia liberava/travava. */}
                   <Button
                     type="button"
                     className={`h-12 w-full ${theme.buttonSizeClass} ${theme.buttonClass}`}
                     style={theme.buttonStyle}
-                    disabled={grantingGrace}
                     onClick={() => void copyPixCode()}
                   >
-                    {grantingGrace ? (
-                      <span className="flex items-center gap-2">
-                        <Loader2 className="size-5 animate-spin" />
-                        Liberando a cortesia...
-                      </span>
-                    ) : (
-                      <span className="flex items-center gap-2">
-                        <Copy className="size-5" />
-                        {copiedPix ? "Copiado! Toque de novo para pagar" : "Copiar código PIX"}
-                      </span>
-                    )}
+                    <span className="flex items-center gap-2">
+                      <Copy className="size-5" />
+                      {copiedPix ? "Copiado! Toque de novo para pagar" : "Copiar código PIX"}
+                    </span>
                   </Button>
+                  {grantingGrace ? (
+                    <p className="flex items-center justify-center gap-2 text-xs text-[color:var(--portal-muted)]">
+                      <Loader2 className="size-4 animate-spin" />
+                      Liberando a cortesia...
+                    </p>
+                  ) : null}
+                  {showManualPix ? (
+                    <textarea
+                      readOnly
+                      value={qr.pixPayload}
+                      rows={3}
+                      aria-label="Código PIX para copiar manualmente"
+                      className="w-full select-all break-all rounded-xl border border-[color:var(--portal-border)] bg-white p-3 font-mono text-[11px] leading-relaxed text-slate-900"
+                      onFocus={(e) => e.currentTarget.select()}
+                      onClick={(e) => e.currentTarget.select()}
+                    />
+                  ) : null}
                   {/* Fase 2 (auditoria A7): o texto da cortesia é condicional
                       ao estado real — afirmar "já está liberada" com a
                       cortesia negada fez o cliente tentar o banco sem
