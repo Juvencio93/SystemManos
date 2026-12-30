@@ -31,6 +31,12 @@ async function canSignCampaignAsset(
   const companyId = role.company_id;
   const branchId = role.branch_id;
   if (!companyId || (role.role === "filial" && !branchId)) return false;
+  // Banner recém-enviado ainda não está em campaigns.banner_urls (só entra
+  // no save) — sem isto o preview de banner novo era recusado. O caminho
+  // nasce como <companyId>/<kind>/<uuid>.<ext> no upload, então aceitar a
+  // pasta da PRÓPRIA empresa não abre caminho de outra empresa. Filial
+  // continua restrita às campanhas dela (checagem abaixo).
+  if (role.role !== "filial" && path.startsWith(`${companyId}/`)) return true;
   let query = userClient
     .from("campaigns")
     .select("id, logo_url, banner_urls")

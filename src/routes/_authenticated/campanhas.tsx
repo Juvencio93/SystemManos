@@ -332,12 +332,53 @@ function CampaignsPage() {
       return current.filter((sponsor) => sponsor.key !== key);
     });
 
-  const sponsorCompanyId = () =>
-    isAdm
-      ? form.target.startsWith("company:")
-        ? form.target.split(":")[1]
-        : access?.companyId
-      : access?.companyId;
+  // Empresa dona do alvo selecionado — MESMA lógica do save da campanha.
+  // ADM não tem companyId próprio: para alvo branch:/event: a empresa sai
+  // do dono (branches/events já carregados); company: é a própria empresa.
+  // Sem isso o upload de banner/logo/vídeo/patrocinador do ADM caía em
+  // access.companyId (nulo) e o arquivo nem subia.
+  const resolveTargetCompanyId = (): string | null => {
+    const [kind, id] = form.target.split(":");
+    if (kind === "company" && id) return id;
+    if (kind === "branch" && id) {
+      return (branches.data ?? []).find((b) => b.id === id)?.company_id ?? access?.companyId ?? null;
+    }
+    if (kind === "event" && id) {
+      return (events.data ?? []).find((e) => e.id === id)?.company_id ?? access?.companyId ?? null;
+    }
+    return access?.companyId ?? null;
+  };
+
+  const sponsorCompanyId = resolveTargetCompanyId;
+
+  // Banner gerado por IA: sobe pelo mesmo caminho do upload manual e
+  // anexa ao formulário aberto (entra no save como qualquer banner).
+  const attachGeneratedBanner = async (generated: {
+    dataUrl: string;
+    mimeType: string;
+    fileName: string;
+  }) => {
+    const companyId = resolveTargetCompanyId();
+    if (!companyId) {
+      throw new Error("Selecione a empresa ou operação da campanha antes de usar o banner.");
+    }
+    const blob = await (await fetch(generated.dataUrl)).blob();
+    const file = new File([blob], generated.fileName, { type: generated.mimeType });
+    const localUrl = URL.createObjectURL(file);
+    localBannerPathRef.current.set(localUrl, null);
+    setLocalPreviewUrls((prev) => [...prev, localUrl]);
+    try {
+      const path = await uploadCampaignAsset(companyId, "banner", file);
+      localBannerPathRef.current.set(localUrl, path);
+      setBannerUrls((prev) => [...prev, path]);
+      toast.success("Banner anexado à campanha. Salve para concluir.");
+    } catch (err) {
+      localBannerPathRef.current.delete(localUrl);
+      setLocalPreviewUrls((prev) => prev.filter((url) => url !== localUrl));
+      URL.revokeObjectURL(localUrl);
+      throw err instanceof Error ? err : new Error("Falha ao enviar o banner gerado.");
+    }
+  };
 
   const previewSponsors: PortalSponsor[] = isEvent
     ? sponsors
@@ -1130,11 +1171,7 @@ function CampaignsPage() {
                                 return;
                               }
 
-                              const companyId = isAdm
-                                ? form.target.startsWith("company:")
-                                  ? form.target.split(":")[1]
-                                  : access?.companyId
-                                : access?.companyId;
+                              const companyId = resolveTargetCompanyId();
 
                               if (!companyId) {
                                 toast.error(
@@ -1354,11 +1391,7 @@ function CampaignsPage() {
                             const selectedFiles = Array.from(e.target.files ?? []);
                             if (selectedFiles.length === 0) return;
 
-                            const companyId = isAdm
-                              ? form.target.startsWith("company:")
-                                ? form.target.split(":")[1]
-                                : access?.companyId
-                              : access?.companyId;
+                            const companyId = resolveTargetCompanyId();
 
                             if (!companyId) {
                               toast.error(
@@ -1467,6 +1500,7 @@ function CampaignsPage() {
                     <p className="text-[10px] text-muted-foreground italic">
                       Máximo 500 KB por imagem. O sistema otimiza automaticamente para WebP.
                     </p>
+                    <BannerAgentHost onUseInCampaign={attachGeneratedBanner} />
 
                     <div className="space-y-4 border-t pt-6">
                       <div className="flex items-center justify-between">
@@ -1540,11 +1574,7 @@ function CampaignsPage() {
                                 const selectedFile = e.target.files?.[0];
                                 if (!selectedFile) return;
 
-                                const companyId = isAdm
-                                  ? form.target.startsWith("company:")
-                                    ? form.target.split(":")[1]
-                                    : access?.companyId
-                                  : access?.companyId;
+                                const companyId = resolveTargetCompanyId();
 
                                 if (!companyId) {
                                   toast.error(
@@ -2076,7 +2106,9 @@ function CampaignsPage() {
 
       {(isMatriz || isBranch) && <SeuPortalSection />}
 
-      {(isMatriz || isBranch) && <BannerAgentHost />}
+      {(isMatriz || isBranch || isAdm) && (
+        <BannerAgentHost onUseInCampaign={attachGeneratedBanner} />
+      )}
 
       <Card className="glass-panel">
         <CardContent className="p-0">

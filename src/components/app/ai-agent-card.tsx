@@ -811,7 +811,12 @@ function ClientAiAgentCard({
   return null;
 }
 
-export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) => void }, any>((_props, ref) => {
+export type GeneratedBanner = { dataUrl: string; mimeType: string; fileName: string };
+
+export const BannerAgentDialog = forwardRef<
+  { openWithPrompt: (prompt: string) => void },
+  { onUseInCampaign?: ((banner: GeneratedBanner) => Promise<void>) | undefined }
+>(({ onUseInCampaign }, ref) => {
   const fetchStatus = useServerFn(getBannerDescribeStatus);
   const generate = useServerFn(generateBannerImage);
   const fetchIntro = useServerFn(getBannerIntro);
@@ -849,6 +854,7 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
     { id: string; label: string; dataUrl: string; mimeType: string; fileName: string }[]
   >([]);
   const [selectedOption, setSelectedOption] = useState(0);
+  const [isAttaching, setIsAttaching] = useState(false);
 
   const generationStartRef = useRef<number | null>(null);
   const generationTokenRef = useRef(0);
@@ -1229,6 +1235,34 @@ export const BannerAgentDialog = forwardRef<{ openWithPrompt: (prompt: string) =
               />
               <div className="rounded-lg border border-cyan-500/20 bg-cyan-500/10 p-4 space-y-3">
                 <p className="text-sm font-medium text-white">Ação</p>
+                {onUseInCampaign && (
+                  <Button
+                    className="w-full"
+                    disabled={isAttaching}
+                    onClick={async () => {
+                      setIsAttaching(true);
+                      setError(null);
+                      try {
+                        await onUseInCampaign({
+                          dataUrl: image.dataUrl,
+                          mimeType: image.mimeType,
+                          fileName: image.fileName,
+                        });
+                        setIsOpen(false);
+                      } catch (err) {
+                        setError(
+                          err instanceof Error
+                            ? err.message
+                            : "Não consegui anexar o banner à campanha.",
+                        );
+                      } finally {
+                        setIsAttaching(false);
+                      }
+                    }}
+                  >
+                    {isAttaching ? "Anexando à campanha..." : "Usar na campanha"}
+                  </Button>
+                )}
                 <Button asChild className="w-full bg-emerald-600 hover:bg-emerald-700 text-white">
                   <a href={image.dataUrl} download={image.fileName}>
                     <Download className="size-4 mr-2" />
