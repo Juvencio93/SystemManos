@@ -61,7 +61,7 @@ async function optimizeImageToWebp(
     const data = context.getImageData(0, 0, width, height).data;
     let minX = width, minY = height, maxX = -1, maxY = -1;
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-      if (data[(y * width + x) * 4 + 3] > 8) {
+      if ((data[(y * width + x) * 4 + 3] ?? 0) > 8) {
         if (x < minX) minX = x; if (x > maxX) maxX = x;
         if (y < minY) minY = y; if (y > maxY) maxY = y;
       }
