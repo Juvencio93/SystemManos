@@ -16,18 +16,41 @@ import {
 } from "@/lib/campaign-upload-validation";
 import { parseMp4DurationSeconds } from "@/lib/mp4-duration";
 
+type UserRoleRow = {
+  role: string;
+  company_id: string | null;
+  branch_id: string | null;
+  reseller_id?: string | null;
+};
+
+/**
+ * Todos os papéis do usuário. Um usuário pode ter mais de uma linha em
+ * user_roles (ex.: ADM + matriz) — maybeSingle() devolve erro/null nesse
+ * caso e o gate recusava até o ADM. Prioridade: adm primeiro.
+ */
+async function fetchUserRoles(
+  userClient: SupabaseClient<Database>,
+  userId: string,
+): Promise<UserRoleRow[]> {
+  const { data } = await userClient
+    .from("user_roles")
+    .select("role, company_id, branch_id, reseller_id")
+    .eq("user_id", userId);
+  const rows = (data ?? []) as UserRoleRow[];
+  return rows.sort((a, b) =>
+    a.role === "adm" ? -1 : b.role === "adm" ? 1 : 0,
+  );
+}
+
 async function canSignCampaignAsset(
   userClient: SupabaseClient<Database>,
   userId: string,
   path: string,
 ) {
-  const { data: role } = await userClient
-    .from("user_roles")
-    .select("role, company_id, branch_id")
-    .eq("user_id", userId)
-    .maybeSingle();
+  const roles = await fetchUserRoles(userClient, userId);
+  const role = roles[0];
   if (!role) return false;
-  if (role.role === "adm") return true;
+  if (roles.some((r) => r.role === "adm")) return true;
   const companyId = role.company_id;
   const branchId = role.branch_id;
   if (!companyId || (role.role === "filial" && !branchId)) return false;
@@ -236,24 +259,45 @@ async function canFinalizeCampaignAsset(
   objectPath: string,
 ) {
   if (objectPath.startsWith(`users/${userId}/`)) return true;
-  const { data: role } = await userClient
-    .from("user_roles")
-    .select("role, company_id")
-    .eq("user_id", userId)
-    .maybeSingle();
-  if (!role) return false;
-  if (role.role === "adm") return true;
+  const roles = await fetchUserRoles(userClient, userId);
+  if (roles.length === 0) return false;
+  if (roles.some((r) => r.role === "adm")) return true;
   const firstSegment = objectPath.split("/")[0] ?? "";
   const uuidPattern =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
   if (!uuidPattern.test(firstSegment)) return false;
-  // A função não está nos tipos gerados (mesmo caso de branch.functions.ts) —
-  // é a mesma checagem da policy de INSERT do Storage, então o portão do
-  // servidor e o do banco usam o mesmo critério.
-  const { data: allowed } = await (userClient as any).rpc("can_access_company_storage", {
-    _company_id: firstSegment,
-  });
-  return allowed === true;
+  // Mesmo critério da policy de INSERT do Storage
+  // (private.can_access_company_storage). NÃO chamar via RPC: a função foi
+  // movida para o schema private (migration 20260904013806) e o PostgREST
+  // só expõe o schema public — o RPC retornava erro/null e o finalize
+  // recusava todo upload de matriz/filial/revenda em pasta de empresa.
+  if (
+    roles.some(
+      (r) =>
+        (r.role === "matriz" || r.role === "filial") &&
+        r.company_id === firstSegment,
+    )
+  ) {
+    return true;
+  }
+  const resellerIds = roles
+    .filter((r) => r.role === "revenda" && r.reseller_id)
+    .map((r) => r.reseller_id as string);
+  if (resellerIds.length === 0) return false;
+  const { data: company } = await userClient
+    .from("companies")
+    .select("id, reseller_id")
+    .eq("id", firstSegment)
+    .maybeSingle();
+  if (!company?.reseller_id || !resellerIds.includes(company.reseller_id)) {
+    return false;
+  }
+  const { data: reseller } = await userClient
+    .from("resellers")
+    .select("id, status")
+    .eq("id", company.reseller_id)
+    .maybeSingle();
+  return reseller?.status === "ativa";
 }
 
 /**

@@ -35,7 +35,8 @@ const companyInput = z.object({
   state: z.string().trim().max(40).optional().nullable(),
   contact_email: z.string().trim().max(160).optional().nullable(),
   contact_phone: z.string().trim().max(40).optional().nullable(),
-  logo_url: z.string().trim().max(500).optional().nullable(),
+  // URL assinada de 10 anos da logo pode passar de 500 caracteres.
+  logo_url: z.string().trim().max(2000).optional().nullable(),
   plan_name: z.string().trim().min(1).max(60),
   monthly_price: z.number().min(0).max(1_000_000),
   activation_limit: z.number().int().min(1).max(500),
