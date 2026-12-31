@@ -1209,13 +1209,22 @@ function CampaignsPage() {
 
                                 const path = await uploadCampaignAsset(companyId, "logo", logoFile);
 
-                                // Resolve to signed URL after upload
-                                const signedUrl = await getPublicStorageUrl({
-                                  data: { bucket: "campaign-assets", path },
-                                });
-                                setResolvedLogoUrl(signedUrl);
-
+                                // Grava o caminho no formulário ANTES de resolver a
+                                // URL de preview: se a resolução falhar, a logo já
+                                // enviada continua entrando no save (antes o erro
+                                // caía no catch e o path nunca era gravado).
                                 setLogoUrl(path);
+                                try {
+                                  const signedUrl = await getPublicStorageUrl({
+                                    data: { bucket: "campaign-assets", path },
+                                  });
+                                  setResolvedLogoUrl(signedUrl);
+                                } catch (resolveErr) {
+                                  console.error(
+                                    "Logo URL resolution failed, keeping local preview:",
+                                    resolveErr,
+                                  );
+                                }
                                 setUploading({ status: "idle", pendingCount: 0, totalCount: 0 });
                                 toast.success("Logo enviada.");
                               } catch (err: unknown) {
