@@ -893,12 +893,12 @@ function PortalPage() {
 
   const logoMaxClass =
     style === "vibrante"
-      ? "max-h-[92px] max-w-[240px] lg:max-h-[120px] lg:max-w-[280px] max-sm:max-h-[72px]"
+      ? "max-h-[140px] max-w-[340px] lg:max-h-[170px] lg:max-w-[400px] max-sm:max-h-[110px]"
       : style === "elegante"
-        ? "max-h-[70px] max-w-[200px] lg:max-h-[88px] max-sm:max-h-[58px]"
+        ? "max-h-[110px] max-w-[300px] lg:max-h-[130px] max-sm:max-h-[88px]"
         : style === "minimalista"
-          ? "max-h-[64px] max-w-[190px] lg:max-h-[76px] max-sm:max-h-[54px]"
-          : "max-h-[72px] max-w-[210px] lg:max-h-[92px] max-sm:max-h-[60px]";
+          ? "max-h-[100px] max-w-[280px] lg:max-h-[120px] max-sm:max-h-[80px]"
+          : "max-h-[120px] max-w-[320px] lg:max-h-[150px] max-sm:max-h-[96px]";
 
   const fieldSizeClass = theme.fieldClass;
 
