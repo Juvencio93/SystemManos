@@ -38,6 +38,7 @@ async function optimizeImageToWebp(
   maxHeight: number,
   quality: number,
   fallbackName: string,
+  trimTransparent = false,
 ) {
   const image = await decodeImage(file);
   const sourceWidth = image.width;
@@ -53,6 +54,26 @@ async function optimizeImageToWebp(
   context.imageSmoothingEnabled = true;
   context.imageSmoothingQuality = "high";
   context.drawImage(image, 0, 0, width, height);
+  // Logo: recorta a margem transparente para a arte ocupar o espaço de
+  // exibição (PNG oficial costuma vir com respiro; sem recorte ela
+  // aparece pequena sobre o cartão). Alpha preservado: sem fill de fundo.
+  if (trimTransparent) {
+    const data = context.getImageData(0, 0, width, height).data;
+    let minX = width, minY = height, maxX = -1, maxY = -1;
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      if ((data[(y * width + x) * 4 + 3] ?? 0) > 8) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+    }
+    if (maxX >= minX && maxY >= minY && (minX > 0 || minY > 0 || maxX < width - 1 || maxY < height - 1)) {
+      const cropped = document.createElement("canvas");
+      cropped.width = maxX - minX + 1; cropped.height = maxY - minY + 1;
+      cropped.getContext("2d")?.drawImage(canvas, minX, minY, cropped.width, cropped.height, 0, 0, cropped.width, cropped.height);
+      canvas.width = cropped.width; canvas.height = cropped.height;
+      context.drawImage(cropped, 0, 0);
+    }
+  }
   if ("close" in image && typeof image.close === "function") image.close();
   const blob = await new Promise<Blob>((resolve, reject) =>
     canvas.toBlob(
@@ -72,5 +93,5 @@ export async function optimizeBanner(file: File) {
 
 /** Logo (campanha, patrocinador, empresa, filial): WebP, teto 1200×1200. */
 export async function optimizeLogo(file: File) {
-  return optimizeImageToWebp(file, LOGO_MAX_WIDTH, LOGO_MAX_HEIGHT, LOGO_WEBP_QUALITY, "logo");
+  return optimizeImageToWebp(file, LOGO_MAX_WIDTH, LOGO_MAX_HEIGHT, LOGO_WEBP_QUALITY, "logo", true);
 }
