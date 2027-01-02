@@ -103,6 +103,21 @@ export async function uploadCampaignAsset(companyId: string, kind: "logo" | "ban
   try {
     uploadFile = kind === "banner" ? await optimizeBanner(file) : await optimizeLogo(file);
   } catch (error) {
+    // Fail-open só quando o original já passaria na validação. Se ele
+    // é grande demais ou de tipo não aceito (ex.: HEIC do iPhone),
+    // enviar o original só troca o erro real por "limite de 500 KB" —
+    // foi o sintoma no celular. Nesse caso, erro claro na tela.
+    const originalClaimError = validateCampaignAssetClaim({
+      kind,
+      mimeType: file.type,
+      size: file.size,
+    });
+    if (originalClaimError) {
+      throw new Error(
+        `${file.name}: não consegui otimizar a imagem neste aparelho. ` +
+          `Tente uma imagem menor ou envie pelo computador.`,
+      );
+    }
     console.warn("[uploadCampaignAsset] Otimização falhou, enviando o original:", error);
   }
   const claimError = validateCampaignAssetClaim({

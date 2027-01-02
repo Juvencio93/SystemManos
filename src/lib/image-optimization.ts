@@ -50,17 +50,36 @@ export const ENCODE_STEPS: readonly EncodeStep[] = [
 ];
 
 async function decodeImage(file: File) {
-  if (typeof createImageBitmap === "function") return createImageBitmap(file);
-  const url = URL.createObjectURL(file);
-  try {
-    const image = new Image();
-    image.decoding = "async";
-    image.src = url;
-    await image.decode();
-    return image;
-  } finally {
-    URL.revokeObjectURL(url);
+  // Safari/iOS: createImageBitmap existe, mas pode recusar arquivo
+  // grande/detalhado (banner de 2,55 MB) — sem fallback, a otimização
+  // inteira falhava, o original era enviado e a validação recusava
+  // pelos 500 KB. A logo da empresa sempre decodificou com <img> e
+  // funcionou no mesmo aparelho: mesmo caminho aqui como reserva.
+  if (typeof createImageBitmap === "function") {
+    try {
+      return await createImageBitmap(file);
+    } catch {
+      // cai para o <img> abaixo
+    }
   }
+  const url = URL.createObjectURL(file);
+  const image = new Image();
+  image.decoding = "async";
+  image.src = url;
+  try {
+    await image.decode();
+  } catch {
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve();
+      image.onerror = () =>
+        reject(new Error("Não foi possível ler a imagem neste aparelho."));
+      if (image.complete && image.naturalWidth > 0) resolve();
+    });
+  }
+  // Não revogar a URL aqui: no Safari o desenho no canvas pode
+  // precisar dela depois do decode. Quem chama revoga após desenhar
+  // via `cleanup` — ver optimizeImage.
+  return Object.assign(image, { __objectUrl: url });
 }
 
 function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality: number) {
@@ -176,6 +195,8 @@ async function optimizeImage(
     }
   }
   if ("close" in image && typeof image.close === "function") image.close();
+  const objectUrl = (image as { __objectUrl?: string }).__objectUrl;
+  if (objectUrl) URL.revokeObjectURL(objectUrl);
   const baseName = file.name.replace(/\.[^.]+$/, "") || fallbackName;
   const optimized = await encodeCanvasToLimit(canvas, {
     baseName,
