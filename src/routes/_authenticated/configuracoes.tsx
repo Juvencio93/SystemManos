@@ -75,6 +75,7 @@ import { isPagBankProductionApprovalPending } from "@/lib/pagbank-errors";
 import { finalizeLogoUpload } from "@/lib/storage.functions";
 import { MAX_BRAND_LOGO_BYTES } from "@/lib/campaign-upload-validation";
 import { encodeCanvasToLimit } from "@/lib/image-optimization";
+import { removeLogoBackground } from "@/lib/logo-background";
 import { useServerFn } from "@tanstack/react-start";
 import { cn } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
@@ -749,8 +750,13 @@ function SettingsPage() {
 
     setUploadState("processing");
     try {
+      // Remoção de fundo segura: PNG já transparente volta intacto;
+      // fundo chapado só sai o que está conectado à borda (flood fill).
+      // NUNCA apagar por cor global: o canto transparente é preto
+      // (0,0,0,0) e isso apagava todo o preto da arte (logo desbotada).
+      const processed = await removeLogoBackground(file);
       const img = new Image();
-      const objectUrl = URL.createObjectURL(file);
+      const objectUrl = URL.createObjectURL(processed.file);
 
       const imgLoadPromise = new Promise((resolve, reject) => {
         img.onload = () => resolve(img);
@@ -784,26 +790,6 @@ function SettingsPage() {
       canvas.width = width;
       canvas.height = height;
       ctx.drawImage(img, 0, 0, width, height);
-
-      const imageData = ctx.getImageData(0, 0, width, height);
-      const pixelData = imageData.data;
-
-      const r = pixelData[0]!;
-      const g = pixelData[1]!;
-      const b = pixelData[2]!;
-      const threshold = 25;
-
-      let backgroundRemoved = false;
-      for (let i = 0; i < pixelData.length; i += 4) {
-        const dr = Math.abs(pixelData[i]! - r);
-        const dg = Math.abs(pixelData[i + 1]! - g);
-        const db = Math.abs(pixelData[i + 2]! - b);
-        if (dr < threshold && dg < threshold && db < threshold) {
-          pixelData[i + 3] = 0;
-          backgroundRemoved = true;
-        }
-      }
-      if (backgroundRemoved) ctx.putImageData(imageData, 0, 0);
 
       setUploadState("uploading");
       // Codifica reduzindo qualidade/dimensões até caber em 500 KB,
