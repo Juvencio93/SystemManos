@@ -74,6 +74,7 @@ import { getPagBankIntegration, removePagBankIntegration, savePagBankIntegration
 import { isPagBankProductionApprovalPending } from "@/lib/pagbank-errors";
 import { finalizeLogoUpload } from "@/lib/storage.functions";
 import { MAX_BRAND_LOGO_BYTES } from "@/lib/campaign-upload-validation";
+import { encodeCanvasToLimit } from "@/lib/image-optimization";
 import { useServerFn } from "@tanstack/react-start";
 import { cn } from "@/lib/utils";
 import { supabase } from "@/integrations/supabase/client";
@@ -804,20 +805,17 @@ function SettingsPage() {
       }
       if (backgroundRemoved) ctx.putImageData(imageData, 0, 0);
 
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        canvas.toBlob((result) => {
-          if (result) resolve(result);
-          else reject(new Error("Falha ao gerar o arquivo final."));
-        }, "image/webp", 0.8);
-      });
-
       setUploadState("uploading");
-      // A logo sai em WebP (Frente 5): mesmo teto de 1200 px, arquivo bem
-      // menor que o PNG — o bucket `brand-assets` já aceita WebP
-      // (allowlist da migration de criação) e o WebP preserva a
-      // transparência da remoção de fundo.
-      const webpName = `${file.name.replace(/\.[^.]+$/, "") || "logo"}.webp`;
-      const finalFile = new File([blob], webpName, { type: "image/webp" });
+      // Codifica reduzindo qualidade/dimensões até caber em 500 KB,
+      // preservando a transparência. Safari/iOS não exporta WebP do
+      // canvas (devolve PNG, que infla: logo de 291 KB passava de
+      // 500 KB) — encodeCanvasToLimit confere o tipo real e reduz
+      // até caber, em WebP ou PNG.
+      const finalFile = await encodeCanvasToLimit(canvas, {
+        baseName: file.name.replace(/\.[^.]+$/, "") || "logo",
+        maxBytes: MAX_BRAND_LOGO_BYTES,
+        preserveAlpha: true,
+      });
       // P1 (escala): o limite de 500 KB vale para o arquivo final (WebP
       // otimizado) — o finalize do servidor recusa acima disso.
       if (finalFile.size > MAX_BRAND_LOGO_BYTES) {
@@ -844,7 +842,7 @@ function SettingsPage() {
           bucket: "brand-assets",
           objectPath: uploadData.path,
           size: finalFile.size,
-          mimeType: "image/webp",
+          mimeType: finalFile.type as "image/png" | "image/jpeg" | "image/webp",
         },
       });
 
